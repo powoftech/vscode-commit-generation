@@ -159,6 +159,24 @@ In both live runs the first request failed because Copilot's Auto routing timed 
 after 5 s inside OpenCode. The automatic second try recovered. Once, OpenCode's
 service disappeared mid-run; the cause was not found.
 
+## Reasoning efforts with Copilot Auto (2026-12-24, 6 made-up diffs each)
+
+| Effort | Middle time | Range | Valid, right type |
+|---|---|---|---|
+| Default | 3.3 s | 1.9 to 6.1 s | 6 of 6 |
+| `efficiency` | 2.8 s | 1.7 to 3.8 s | 6 of 6 |
+| `balance` | 3.1 s | 2.0 to 4.8 s | 6 of 6 |
+| `intelligence` | 2.8 s | 2.3 to 4.0 s | 5 of 5, plus one routing timeout |
+
+The ranges overlap, so this shows no reliable speed difference. Auto chose
+`mai-code-2-flash` for 21 of the 23 answers, whatever the effort, and the messages
+were nearly identical. Two of the 24 runs hit the routing timeout. The one with
+`intelligence` failed because it was not retried yet; that is fixed and covered by
+a unit test, but the timeout cannot be triggered on purpose.
+
+Activation takes about 5 ms, measured with a stand-in for the VS Code API (4 ms
+before the status bar item).
+
 ## Not in v1
 
 Multiple suggestions, matching past commit style, ticket IDs, splitting commits,

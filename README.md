@@ -65,6 +65,7 @@ bun run test          # unit tests
 bun run build
 bun run test:vscode   # opens a temporary VS Code window
 bun run test:live     # sends about 10 made-up requests to a real model
+bun run test:live github-copilot/auto efforts   # compares its reasoning efforts, about 24 requests
 bun run package       # creates the .vsix
 ```
 

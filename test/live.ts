@@ -1,5 +1,6 @@
 // Sends made-up diffs to a real model through OpenCode. Uses about 10 requests of your allowance.
-// Usage: bun run test:live [provider/model]   (default: github-copilot/auto)
+// Usage: bun run test:live [provider/model[#effort]]   (default: github-copilot/auto)
+//        bun run test:live [provider/model] efforts    compares the model's reasoning efforts, 6 requests each
 import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -8,7 +9,7 @@ import { Service } from "@opencode/client/service"
 import type { FileChange } from "../src/diff"
 import { generate } from "../src/generate"
 import { buildRetryPrompt, clean, validate } from "../src/message"
-import { OpenCodeBackend, parseModel } from "../src/opencode"
+import { OpenCodeBackend, parseModel, type ModelRef } from "../src/opencode"
 
 const model = parseModel(process.argv[2] ?? "github-copilot/auto")!
 const storage = mkdtempSync(join(tmpdir(), "occm-live-"))
@@ -39,6 +40,50 @@ try {
   await (await warm.open(model, signal)).close()
   console.log(`first session ready after ${Math.round(performance.now() - t0)} ms (includes starting OpenCode if needed)`)
 
+  if (process.argv.includes("efforts")) await compareEfforts()
+  else await testEverything()
+} catch (error) {
+  check("run", false, `${error} ${(error as { detail?: string }).detail ?? ""}`)
+} finally {
+  rmSync(storage, { recursive: true, force: true })
+}
+console.log(failed ? `${failed} FAILED` : "ALL PASSED")
+process.exit(failed ? 1 : 0)
+
+/** One request at a time, in rotating order, so a slow moment does not count against one effort only. */
+async function compareEfforts(): Promise<void> {
+  const variants = await new Promise<string[]>((resolve, reject) => {
+    const stop = new AbortController()
+    make([]).watchModels(models => {
+      const found = models.find(item => item.id === model.id && item.providerID === model.providerID)
+      if (found) { resolve(found.variants); stop.abort() }
+    }, stop.signal).catch(reject)
+  })
+  const efforts: ModelRef[] = [undefined, ...variants].map(variant => ({ providerID: model.providerID, id: model.id, ...(variant && { variant }) }))
+  const times = new Map(efforts.map(effort => [effort, [] as number[]]))
+  const limit = efforts.length * cases.length + 6
+  let requests = 0
+  for (const [i, { name, want, changes }] of cases.entries()) {
+    for (const j of efforts.keys()) {
+      const effort = efforts[(i + j) % efforts.length]!, label = effort.variant ?? "default"
+      if (requests >= limit) throw new Error(`Stopped after ${requests} requests`)
+      const log: string[] = []
+      try {
+        const message = await generate(make(log), { model: effort, instructions: "", language: "English", exclude: [], readChanges: async () => changes, confirmSecrets: async () => false, onStep(step) { if (step === "writing" || step === "retrying") requests++ }, log: line => log.push(line) }, signal)
+        const reply = Number(/after (\d+)/.exec(log.findLast(line => line.startsWith("Reply after")) ?? "")?.[1])
+        times.get(effort)!.push(reply)
+        check(`${name}, ${label}`, want.test(message ?? ""), `${reply} ms | ${log.filter(line => /^(Model|Retry|Trying)/.test(line)).join(" | ")}\n      ${JSON.stringify(message)}`)
+      } catch (error) { check(`${name}, ${label}`, false, `${error} ${(error as { detail?: string }).detail ?? ""}`) }
+    }
+  }
+  for (const [effort, list] of times) {
+    list.sort((a, b) => a - b)
+    console.log(`${effort.variant ?? "default"}: ${list.length} replies, middle ${list[Math.floor(list.length / 2)]} ms, ${list[0]} to ${list.at(-1)} ms`)
+  }
+  console.log(`${requests} requests`)
+}
+
+async function testEverything(): Promise<void> {
   for (const { name, want, changes } of cases) {
     const log: string[] = [], started = performance.now()
     try {
@@ -77,10 +122,4 @@ try {
   const exists = (sessionID: string) => client.session.get({ sessionID }).then(() => true, () => false)
   check("leftover cleanup", !(await exists(old.id)) && await exists(recent.id), "old one deleted, recent one kept")
   await client.session.remove({ sessionID: recent.id })
-} catch (error) {
-  check("run", false, `${error} ${(error as { detail?: string }).detail ?? ""}`)
-} finally {
-  rmSync(storage, { recursive: true, force: true })
 }
-console.log(failed ? `${failed} FAILED` : "ALL PASSED")
-process.exit(failed ? 1 : 0)
