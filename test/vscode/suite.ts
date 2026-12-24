@@ -1,0 +1,150 @@
+import { strict as assert } from "node:assert"
+import { execFileSync } from "node:child_process"
+import { appendFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import * as vscode from "vscode"
+import type { Action } from "../../src/errors"
+import type { Hooks } from "../../src/extension"
+import type { Backend, Model } from "../../src/opencode"
+
+const report = (line: string) => appendFileSync(process.env.OCCM_REPORT!, `${line}\n`)
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+const until = async (what: string, check: () => unknown) => {
+  for (let i = 0; i < 200; i++) { if (await check()) return; await sleep(50) }
+  throw new Error(`Timed out waiting for ${what}`)
+}
+const AUTO: Model = { providerID: "github-copilot", id: "auto", name: "Auto" }
+
+export async function run(): Promise<void> {
+  const extension = vscode.extensions.getExtension<{ hooks: Hooks }>("powoftech.one-click-commit-message")!
+  assert.equal(extension.isActive, false, "must not activate at startup")
+  // Started first, so its own startup is not counted as ours.
+  const api = (await vscode.extensions.getExtension("vscode.git")!.activate()).getAPI(1)
+  const started = performance.now()
+  const { hooks } = await extension.activate()
+  report(`activation, including VS Code's overhead: ${(performance.now() - started).toFixed(1)} ms`)
+  await until("both repositories", () => api.repositories.length === 2)
+  const [one, two] = ["one", "two"].map(name => api.repositories.find((repo: any) => repo.rootUri.path.endsWith(`/${name}`)))
+  const settings = () => vscode.workspace.getConfiguration("oneClickCommitMessage")
+
+  let replies: (string | "hang")[] = [], asked: string[] = [], closed = 0, problems: { text: string; actions: Action[] }[] = []
+  let answer: (actions: Action[]) => Action | undefined = () => undefined
+  let models: Model[] = [AUTO]
+  const backend: Backend = {
+    async open() {
+      return {
+        async ask(text) { asked.push(text); const reply = replies.shift(); return reply === undefined || reply === "hang" ? new Promise<string>(() => {}) : reply },
+        async close() { closed++ },
+      }
+    },
+    async watchModels(onModels) { onModels([{ ...AUTO, id: "phantom", name: "Phantom" }], false); await sleep(150); onModels(models, true) },
+  }
+  hooks.backend = backend
+  hooks.showProblem = async (text, actions) => { problems.push({ text, actions }); return answer(actions) }
+  let confirm = false
+  hooks.confirmSecrets = async () => confirm
+
+  const git = (repo: any, ...args: string[]) => execFileSync("git", args, { cwd: repo.rootUri.fsPath, encoding: "utf8" })
+  const stage = (repo: any, file: string, text: string) => { writeFileSync(join(repo.rootUri.fsPath, file), text); git(repo, "add", file) }
+  const click = (repo?: any) => vscode.commands.executeCommand("oneClickCommitMessage.generate", repo && { rootUri: repo.rootUri })
+
+  const tests: [string, () => Promise<void>][] = [
+    ["first run shows the picker, remembers the choice and continues", async () => {
+      stage(one, "a.txt", "a\nb\n")
+      replies = ["feat: add b"]
+      const done = click(one)
+      await sleep(700)
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem")
+      await done
+      assert.equal(settings().get("model"), "github-copilot/auto")
+      assert.equal(one.inputBox.value, "feat: add b")
+    }],
+    ["replaces existing text and uses only the clicked repository", async () => {
+      one.inputBox.value = "old text"; two.inputBox.value = "keep me"
+      replies = ["fix: replace"]
+      await click(one)
+      assert.equal(one.inputBox.value, "fix: replace")
+      assert.equal(two.inputBox.value, "keep me")
+    }],
+    ["never sends unstaged changes", async () => {
+      writeFileSync(join(one.rootUri.fsPath, "a.txt"), "UNSTAGED-TEXT\n")
+      replies = ["fix: x"]
+      await click(one)
+      assert.match(asked[0]!, /\+b/)
+      assert.doesNotMatch(asked[0]!, /UNSTAGED-TEXT/)
+    }],
+    ["retries an invalid reply once", async () => {
+      replies = ["Added a thing", "feat: second try"]
+      await click(one)
+      assert.equal(asked.length, 2)
+      assert.equal(one.inputBox.value, "feat: second try")
+    }],
+    ["two invalid replies leave the box alone", async () => {
+      one.inputBox.value = "mine"; replies = ["nope", "nope"]
+      await click(one)
+      assert.equal(one.inputBox.value, "mine")
+      assert.match(problems[0]!.text, /valid Conventional Commits/)
+    }],
+    ["stop leaves the box alone and reports nothing", async () => {
+      one.inputBox.value = "mine"; replies = ["hang"]
+      const done = click(one)
+      await until("the request", () => asked.length === 1)
+      await click(one)
+      assert.equal(asked.length, 1, "a second click must not start another run")
+      const stopping = performance.now()
+      await vscode.commands.executeCommand("oneClickCommitMessage.stop")
+      await done
+      assert.ok(performance.now() - stopping < 500)
+      assert.equal(one.inputBox.value, "mine")
+      assert.equal(problems.length, 0)
+      await until("cleanup", () => closed === 1)
+    }],
+    ["nothing staged offers Stage All, which stages and continues", async () => {
+      writeFileSync(join(two.rootUri.fsPath, "new.txt"), "n\n")
+      answer = () => "stageAll"; replies = ["feat: add new file"]
+      await click(two)
+      assert.deepEqual(problems.map(problem => problem.actions), [["stageAll"]])
+      assert.match(git(two, "diff", "--cached", "--name-only"), /new\.txt/)
+      assert.equal(two.inputBox.value, "feat: add new file")
+    }],
+    ["possible secrets are sent only after confirmation", async () => {
+      stage(two, "config.txt", `AKIA${"A".repeat(16)}\n`)
+      two.inputBox.value = "mine"
+      await click(two)
+      assert.equal(asked.length, 0)
+      assert.equal(two.inputBox.value, "mine")
+      confirm = true; replies = ["chore: add config"]
+      await click(two)
+      assert.equal(two.inputBox.value, "chore: add config")
+    }],
+    ["a badly written model setting offers Choose Model", async () => {
+      await settings().update("model", "auto", vscode.ConfigurationTarget.Global)
+      await click(one)
+      assert.ok(problems[0]!.actions.includes("chooseModel"))
+      await settings().update("model", "github-copilot/auto", vscode.ConfigurationTarget.Global)
+    }],
+    ["without a clicked repository it asks which one", async () => {
+      replies = ["docs: picked"]; one.inputBox.value = ""; two.inputBox.value = ""
+      const done = vscode.commands.executeCommand("oneClickCommitMessage.generate")
+      await sleep(500)
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem")
+      await done
+      assert.deepEqual([one.inputBox.value, two.inputBox.value].sort(), ["", "docs: picked"])
+    }],
+  ]
+  let failed = 0
+  for (const [name, body] of tests) {
+    replies = []; asked = []; problems = []; closed = 0; confirm = false; answer = () => undefined
+    try {
+      await Promise.race([body(), sleep(12_000).then(() => { throw new Error("test timed out") })])
+      report(`pass  ${name}`)
+    } catch (error) {
+      failed++
+      report(`FAIL  ${name}\n      ${error instanceof Error ? error.message : error}`)
+      await vscode.commands.executeCommand("oneClickCommitMessage.stop")
+      await vscode.commands.executeCommand("workbench.action.closeQuickOpen")
+    }
+  }
+  report(failed ? `${failed} FAILED` : "ALL PASSED")
+  if (failed) throw new Error(`${failed} failed`)
+}

@@ -1,0 +1,120 @@
+{
+  "name": "one-click-commit-message",
+  "displayName": "One-Click Commit Message",
+  "description": "Turn your staged changes into a Conventional Commits message with one click, using OpenCode.",
+  "version": "0.1.0",
+  "publisher": "powoftech",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": ["SCM Providers", "AI"],
+  "keywords": ["git", "commit", "conventional commits", "opencode", "ai"],
+  "main": "./dist/extension.js",
+  "extensionKind": ["workspace"],
+  "extensionDependencies": ["vscode.git"],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "oneClickCommitMessage.generate",
+        "title": "Generate Commit Message",
+        "category": "One-Click Commit Message",
+        "icon": "$(sparkle)",
+        "enablement": "!oneClickCommitMessage.running"
+      },
+      {
+        "command": "oneClickCommitMessage.stop",
+        "title": "Stop Generating Commit Message",
+        "category": "One-Click Commit Message",
+        "icon": "$(debug-stop)",
+        "enablement": "oneClickCommitMessage.running"
+      },
+      {
+        "command": "oneClickCommitMessage.chooseModel",
+        "title": "Choose Model",
+        "category": "One-Click Commit Message"
+      },
+      {
+        "command": "oneClickCommitMessage.showLog",
+        "title": "Show Log",
+        "category": "One-Click Commit Message"
+      }
+    ],
+    "menus": {
+      "scm/title": [
+        {
+          "command": "oneClickCommitMessage.generate",
+          "group": "navigation@-1",
+          "when": "scmProvider == git && !oneClickCommitMessage.running"
+        },
+        {
+          "command": "oneClickCommitMessage.stop",
+          "group": "navigation@-1",
+          "when": "scmProvider == git && oneClickCommitMessage.running"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "oneClickCommitMessage.generate",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m",
+        "when": "!oneClickCommitMessage.running"
+      }
+    ],
+    "configuration": {
+      "title": "One-Click Commit Message",
+      "properties": {
+        "oneClickCommitMessage.model": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "OpenCode model as `provider/model`, for example `github-copilot/auto`. Leave empty to be asked on first use. [Choose a model](command:oneClickCommitMessage.chooseModel)"
+        },
+        "oneClickCommitMessage.instructions": {
+          "type": "string",
+          "default": "",
+          "editPresentation": "multilineText",
+          "description": "Extra guidance for the message. The Conventional Commits rules always apply."
+        },
+        "oneClickCommitMessage.language": {
+          "type": "string",
+          "default": "English",
+          "description": "Language of the description and body. Types and footer tokens stay in English."
+        },
+        "oneClickCommitMessage.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra files whose contents are not sent, as globs relative to the repository, for example `**/*.snap`. Their names and line counts are still sent."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "bun build src/extension.ts --target=node --format=cjs --external vscode --minify --outfile dist/extension.js",
+    "typecheck": "tsc",
+    "test": "bun test test/unit",
+    "test:vscode": "bun test/vscode/run.ts",
+    "test:live": "bun test/live.ts",
+    "package": "bun run build && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.6.7",
+    "@types/bun": "1.5.0",
+    "@types/node": "24.19.5",
+    "@types/vscode": "1.100.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "7.1.2"
+  }
+}
