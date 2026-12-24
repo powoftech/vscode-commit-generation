@@ -59,8 +59,11 @@ A validator enforces the format. It cannot prove the model picked the right type
 
 - First use without a chosen model: show the picker, remember the choice, continue.
 - Shortcut: `Ctrl+Alt+M`, or `Cmd+Alt+M` on macOS. One run at a time per window.
-- Button becomes Stop while running; progress shows in the Source Control view.
-- No success popup. The filled commit box is the confirmation.
+- Button becomes Stop while running.
+- A toast shows the current step until the run ends. It has Cancel but no close
+  button. VS Code still lets the user hide it with `Esc`; the run continues, and
+  the progress bar in the Source Control view stays.
+- A second toast says when the message is ready. Cancelling shows nothing more.
 - Never commits, stages or pushes on its own.
 
 | Problem | Message action |

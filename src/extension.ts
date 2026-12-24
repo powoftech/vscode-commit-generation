@@ -1,10 +1,10 @@
 import * as vscode from "vscode"
 import type { Prepared } from "./diff"
 import { ACTION_LABELS, type Action, CommitMessageError, describeProblem } from "./errors"
-import { generate } from "./generate"
+import { generate, type Step } from "./generate"
 import { pickRepository, readStagedChanges, type Repository, stageAll } from "./git"
 import { pickModel, readModel, saveModel } from "./models"
-import { type Backend, OpenCodeBackend } from "./opencode"
+import { type Backend, formatModel, OpenCodeBackend } from "./opencode"
 
 const LINKS = {
   installGuide: "https://opencode.ai/docs/",
@@ -16,6 +16,8 @@ export interface Hooks {
   backend: Backend
   showProblem(text: string, actions: Action[]): Promise<Action | undefined>
   confirmSecrets(secrets: Prepared["secrets"]): Promise<boolean>
+  showProgress: typeof showProgress
+  showReady(): void
 }
 
 let running: AbortController | undefined
@@ -25,7 +27,7 @@ export function activate(context: vscode.ExtensionContext): { hooks: Hooks } | u
   const output = vscode.window.createOutputChannel("One-Click Commit Message", { log: true })
   const log = (line: string) => output.info(line)
   backend = new OpenCodeBackend(context.globalStorageUri.fsPath, log)
-  const hooks: Hooks = { backend, showProblem, confirmSecrets }
+  const hooks: Hooks = { backend, showProblem, confirmSecrets, showProgress, showReady }
 
   const setRunning = (controller: AbortController | undefined) => {
     running = controller
@@ -48,16 +50,19 @@ export function activate(context: vscode.ExtensionContext): { hooks: Hooks } | u
       const model = saved ?? await chooseModel()
       if (!model || controller.signal.aborted) return
       const settings = vscode.workspace.getConfiguration("oneClickCommitMessage", repository.rootUri)
-      const message = await vscode.window.withProgress({ location: vscode.ProgressLocation.SourceControl }, () => generate(hooks.backend, {
+      const message = await hooks.showProgress(() => controller.abort(), report => generate(hooks.backend, {
         model,
         instructions: settings.get("instructions", ""),
         language: settings.get("language", "English"),
         exclude: settings.get<string[]>("exclude", []),
         readChanges: signal => readStagedChanges(repository, signal),
         confirmSecrets: secrets => hooks.confirmSecrets(secrets),
+        onStep: step => report(describeStep(step, formatModel(model))),
         log,
       }, controller.signal))
-      if (message !== undefined && !controller.signal.aborted) repository.inputBox.value = message
+      if (message === undefined || controller.signal.aborted) return
+      repository.inputBox.value = message
+      hooks.showReady()
     } catch (error) {
       if (controller.signal.aborted) return
       return error instanceof CommitMessageError ? error : new CommitMessageError("failed", String(error))
@@ -128,6 +133,31 @@ export async function deactivate(): Promise<void> {
 
 function open(link: keyof typeof LINKS): void {
   void vscode.env.openExternal(vscode.Uri.parse(LINKS[link]))
+}
+
+function describeStep(step: Step, model: string): string {
+  switch (step) {
+    case "reading": return "Reading staged changes..."
+    case "confirming": return "Waiting for your answer..."
+    case "connecting": return "Connecting to OpenCode..."
+    case "writing": return `Writing with ${model}...`
+    case "retrying": return "Trying again..."
+  }
+}
+
+/** VS Code gives a running progress toast no close button. The bar in Source Control stays if the toast is hidden with Esc. */
+function showProgress<T>(cancel: () => void, task: (report: (text: string) => void) => Promise<T>): Thenable<T> {
+  return vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "Commit message", cancellable: true },
+    (progress, token) => {
+      token.onCancellationRequested(cancel)
+      return vscode.window.withProgress({ location: vscode.ProgressLocation.SourceControl }, () => task(message => progress.report({ message })))
+    },
+  )
+}
+
+function showReady(): void {
+  void vscode.window.showInformationMessage("Commit message is ready.")
 }
 
 async function showProblem(text: string, actions: Action[]): Promise<Action | undefined> {

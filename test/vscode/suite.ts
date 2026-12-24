@@ -44,6 +44,15 @@ export async function run(): Promise<void> {
   let confirm = false
   hooks.confirmSecrets = async () => confirm
 
+  // Wraps the real toasts, so they are still shown while the tests watch them.
+  let steps: string[] = [], ready: string[] = [], cancelToast = () => {}
+  const { showProgress, showReady } = hooks
+  hooks.showProgress = (cancel, task) => {
+    cancelToast = cancel
+    return showProgress(cancel, report => task(text => { steps.push(text); report(text) }))
+  }
+  hooks.showReady = () => { ready.push(one.inputBox.value); showReady() }
+
   const git = (repo: any, ...args: string[]) => execFileSync("git", args, { cwd: repo.rootUri.fsPath, encoding: "utf8" })
   const stage = (repo: any, file: string, text: string) => { writeFileSync(join(repo.rootUri.fsPath, file), text); git(repo, "add", file) }
   const click = (repo?: any) => vscode.commands.executeCommand("oneClickCommitMessage.generate", repo && { rootUri: repo.rootUri })
@@ -84,6 +93,7 @@ export async function run(): Promise<void> {
       await click(one)
       assert.equal(one.inputBox.value, "mine")
       assert.match(problems[0]!.text, /valid Conventional Commits/)
+      assert.deepEqual(ready, [])
     }],
     ["stop leaves the box alone and reports nothing", async () => {
       one.inputBox.value = "mine"; replies = ["hang"]
@@ -97,6 +107,22 @@ export async function run(): Promise<void> {
       assert.ok(performance.now() - stopping < 500)
       assert.equal(one.inputBox.value, "mine")
       assert.equal(problems.length, 0)
+      await until("cleanup", () => closed === 1)
+    }],
+    ["toast follows the steps, then says the message is ready", async () => {
+      one.inputBox.value = "old"; replies = ["feat: toast"]
+      await click(one)
+      assert.deepEqual(steps, ["Reading staged changes...", "Connecting to OpenCode...", "Writing with github-copilot/auto..."])
+      assert.deepEqual(ready, ["feat: toast"], "shown once, after the box is filled")
+    }],
+    ["Cancel in the toast leaves the box alone and shows nothing else", async () => {
+      one.inputBox.value = "mine"; replies = ["hang"]
+      const done = click(one)
+      await until("the request", () => asked.length === 1)
+      cancelToast()
+      await done
+      assert.equal(one.inputBox.value, "mine")
+      assert.deepEqual([ready, problems], [[], []])
       await until("cleanup", () => closed === 1)
     }],
     ["nothing staged offers Stage All, which stages and continues", async () => {
@@ -134,7 +160,7 @@ export async function run(): Promise<void> {
   ]
   let failed = 0
   for (const [name, body] of tests) {
-    replies = []; asked = []; problems = []; closed = 0; confirm = false; answer = () => undefined
+    replies = []; asked = []; steps = []; ready = []; problems = []; closed = 0; confirm = false; answer = () => undefined
     try {
       await Promise.race([body(), sleep(12_000).then(() => { throw new Error("test timed out") })])
       report(`pass  ${name}`)
@@ -145,6 +171,17 @@ export async function run(): Promise<void> {
       await vscode.commands.executeCommand("workbench.action.closeQuickOpen")
     }
   }
+  const times: number[] = []
+  for (let i = 0; i < 15; i++) {
+    replies = ["feat: timing"]; asked = []
+    await sleep(400) // Back-to-back clicks would also measure the previous run's toasts closing.
+    const started = performance.now()
+    const push = asked.push.bind(asked)
+    asked.push = (...items) => { times.push(performance.now() - started); return push(...items) }
+    await click(one)
+  }
+  times.sort((a, b) => a - b)
+  report(`click to request: median ${times[7]?.toFixed(0)} ms, max ${times.at(-1)?.toFixed(0)} ms`)
   report(failed ? `${failed} FAILED` : "ALL PASSED")
   if (failed) throw new Error(`${failed} failed`)
 }

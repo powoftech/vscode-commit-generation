@@ -20,7 +20,7 @@ This is an independent project, not affiliated with OpenCode.
 2. Click ✨, or press `Ctrl+Alt+M` (`Cmd+Alt+M` on macOS). The first time, choose a model.
 3. Review the message and commit. Existing text in the commit box is replaced.
 
-The button becomes Stop while a message is being generated.
+While a message is being generated, a notification shows the current step. Click **Cancel** there, or the Stop button in Source Control, to stop and keep your commit box as it was. Pressing `Esc` only hides the notification.
 
 | Command | Purpose |
 |---|---|

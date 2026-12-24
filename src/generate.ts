@@ -3,6 +3,9 @@ import { CommitMessageError } from "./errors"
 import { buildPrompt, buildRetryPrompt, clean, validate } from "./message"
 import { abortable, type Backend, type ModelRef } from "./opencode"
 
+/** What a run is doing right now, for the progress toast. */
+export type Step = "reading" | "confirming" | "connecting" | "writing" | "retrying"
+
 export interface Request {
   model: ModelRef
   instructions: string
@@ -11,6 +14,7 @@ export interface Request {
   readChanges(signal: AbortSignal): Promise<FileChange[]>
   /** Asks whether to send text that looks like it contains secrets. */
   confirmSecrets(secrets: Prepared["secrets"]): Promise<boolean>
+  onStep(step: Step): void
   log(line: string): void
   timeout?: number
 }
@@ -28,31 +32,39 @@ export async function generate(backend: Backend, request: Request, signal: Abort
   }
   const opening = open()
   try {
+    request.onStep("reading")
     const changes = await request.readChanges(signal)
     if (changes.length === 0) throw new CommitMessageError("nothing-staged")
     const { files, diff, secrets } = prepareDiff(changes, request.exclude)
     request.log(`Read ${changes.length} staged files in ${Math.round(performance.now() - started)} ms`)
-    if (secrets.length > 0 && !(await abortable(request.confirmSecrets(secrets), signal))) return undefined
+    if (secrets.length > 0) {
+      request.onStep("confirming")
+      if (!(await abortable(request.confirmSecrets(secrets), signal))) return undefined
+    }
+    request.onStep("connecting")
 
     const timeout = AbortSignal.timeout(request.timeout ?? 60_000)
     const limit = AbortSignal.any([signal, timeout])
     const { instructions, language } = request
     const prompt = buildPrompt({ files, diff, instructions, language })
-    const ask = async (opening: ReturnType<Backend["open"]>) => {
+    const ask = async (opening: ReturnType<Backend["open"]>, step: Step) => {
       const conversation = await abortable(opening, limit)
       request.log(`Ready to send after ${Math.round(performance.now() - started)} ms`)
+      request.onStep(step)
       return { conversation, reply: await abortable(conversation.ask(prompt), limit) }
     }
     try {
-      const { conversation, reply } = await ask(opening).catch(error => {
+      const { conversation, reply } = await ask(opening, "writing").catch(error => {
         if (!(error instanceof CommitMessageError && error.transient)) throw error
         request.log(`Trying again after a temporary problem: ${error.detail}`)
-        return ask(open())
+        request.onStep("retrying")
+        return ask(open(), "retrying")
       })
       let message = clean(reply)
       let errors = validate(message)
       if (errors.length > 0) {
         request.log(`Retrying, the reply was not valid: ${errors.join(" ")}`)
+        request.onStep("retrying")
         message = clean(await abortable(conversation.ask(buildRetryPrompt(errors)), limit))
         errors = validate(message)
       }

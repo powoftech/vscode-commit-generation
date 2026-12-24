@@ -1,14 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import type { FileChange } from "../../src/diff"
 import { CommitMessageError } from "../../src/errors"
-import { generate, type Request } from "../../src/generate"
+import { generate, type Request, type Step } from "../../src/generate"
 import type { Backend } from "../../src/opencode"
 
 const file = (patch = "+x"): FileChange => ({ path: "a.ts", added: 1, deleted: 0, binary: false, patch })
 
 function setup(replies: (string | Error | "hang")[], request: Partial<Request> = {}) {
   const asked: string[] = []
-  const state = { asked, closed: 0 }
+  const steps: Step[] = []
+  const state = { asked, steps, closed: 0 }
   const backend: Backend = {
     async open() {
       return {
@@ -24,7 +25,7 @@ function setup(replies: (string | Error | "hang")[], request: Partial<Request> =
     async watchModels() {},
   }
   const run = (signal = new AbortController().signal) => generate(backend, {
-    model: { providerID: "p", id: "m" }, instructions: "", language: "English", exclude: [], log() {},
+    model: { providerID: "p", id: "m" }, instructions: "", language: "English", exclude: [], log() {}, onStep: step => steps.push(step),
     readChanges: async () => [file()], confirmSecrets: async () => false, ...request,
   }, signal)
   return { state, run }
@@ -86,6 +87,19 @@ describe("generate", () => {
     const twice = setup([lost(), lost(), "feat: add x"])
     expect(await problem(twice.run())).toBe("failed")
     expect(twice.state.asked).toHaveLength(2)
+  })
+  test("reports each step in order", async () => {
+    const steps = async (replies: (string | Error)[], request?: Partial<Request>) => {
+      const { state, run } = setup(replies, request)
+      await run()
+      return state.steps.join(" ")
+    }
+    const secret = async () => [file(`+AKIA${"A".repeat(16)}`)]
+    expect(await steps(["feat: x"])).toBe("reading connecting writing")
+    expect(await steps(["Added x", "feat: x"])).toBe("reading connecting writing retrying")
+    expect(await steps([new CommitMessageError("failed", "lost", true), "feat: x"])).toBe("reading connecting writing retrying retrying")
+    expect(await steps(["feat: x"], { readChanges: secret, confirmSecrets: async () => true })).toBe("reading confirming connecting writing")
+    expect(await steps([], { readChanges: secret })).toBe("reading confirming")
   })
   test("passes model errors through", async () => {
     expect(await problem(setup([new CommitMessageError("free-limit")]).run())).toBe("free-limit")

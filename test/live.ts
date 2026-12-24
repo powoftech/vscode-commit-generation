@@ -42,7 +42,7 @@ try {
   for (const { name, want, changes } of cases) {
     const log: string[] = [], started = performance.now()
     try {
-      const message = await generate(make(log), { model, instructions: "", language: "English", exclude: [], readChanges: async () => changes, confirmSecrets: async () => false, log: line => log.push(line) }, signal)
+      const message = await generate(make(log), { model, instructions: "", language: "English", exclude: [], readChanges: async () => changes, confirmSecrets: async () => false, onStep() {}, log: line => log.push(line) }, signal)
       const ms = Math.round(performance.now() - started)
       check(name, want.test(message ?? ""), `${ms} ms | ${log.filter(line => /^(Ready|Model|Retry|Trying|OpenCode is)/.test(line)).join(" | ")}\n      ${JSON.stringify(message)}`)
     } catch (error) { check(name, false, `${error} ${(error as { detail?: string }).detail ?? ""}`) }
