@@ -17,7 +17,7 @@ export interface Hooks {
   showProblem(text: string, actions: Action[]): Promise<Action | undefined>
   confirmSecrets(secrets: Prepared["secrets"]): Promise<boolean>
   showProgress: typeof showProgress
-  showReady(): void
+  showReady: typeof showReady
 }
 
 let running: AbortController | undefined
@@ -61,8 +61,10 @@ export function activate(context: vscode.ExtensionContext): { hooks: Hooks } | u
         log,
       }, controller.signal))
       if (message === undefined || controller.signal.aborted) return
-      repository.inputBox.value = message
-      hooks.showReady()
+      const { inputBox } = repository
+      const previous = inputBox.value
+      inputBox.value = message
+      hooks.showReady(previous.trim() && previous !== message ? () => { inputBox.value = previous } : undefined)
     } catch (error) {
       if (controller.signal.aborted) return
       return error instanceof CommitMessageError ? error : new CommitMessageError("failed", String(error))
@@ -156,8 +158,9 @@ function showProgress<T>(cancel: () => void, task: (report: (text: string) => vo
   )
 }
 
-function showReady(): void {
-  void vscode.window.showInformationMessage("Commit message is ready.")
+/** `undo` puts back the text that was replaced, if there was any. */
+async function showReady(undo?: () => void): Promise<void> {
+  if (await vscode.window.showInformationMessage("Commit message is ready.", ...(undo ? ["Undo"] : []))) undo?.()
 }
 
 async function showProblem(text: string, actions: Action[]): Promise<Action | undefined> {

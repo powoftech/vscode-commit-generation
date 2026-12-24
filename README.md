@@ -18,7 +18,7 @@ This is an independent project, not affiliated with OpenCode.
 
 1. Stage your changes.
 2. Click ✨, or press `Ctrl+Alt+M` (`Cmd+Alt+M` on macOS). The first time, choose a model and, if it offers any, a reasoning effort.
-3. Review the message and commit. Existing text in the commit box is replaced.
+3. Review the message and commit. Text already in the commit box is replaced; **Undo** in the "ready" notification puts it back.
 
 While a message is being generated, a notification shows the current step. Click **Cancel** there, or the Stop button in Source Control, to stop and keep your commit box as it was. Pressing `Esc` only hides the notification.
 

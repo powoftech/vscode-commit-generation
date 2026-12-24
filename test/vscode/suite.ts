@@ -48,13 +48,13 @@ export async function run(): Promise<void> {
   hooks.confirmSecrets = async () => confirm
 
   // Wraps the real toasts, so they are still shown while the tests watch them.
-  let steps: string[] = [], ready: string[] = [], cancelToast = () => {}
+  let steps: string[] = [], ready: string[] = [], cancelToast = () => {}, undo: (() => void) | undefined
   const { showProgress, showReady } = hooks
   hooks.showProgress = (cancel, task) => {
     cancelToast = cancel
     return showProgress(cancel, report => task(text => { steps.push(text); report(text) }))
   }
-  hooks.showReady = () => { ready.push(one.inputBox.value); showReady() }
+  hooks.showReady = action => { ready.push(one.inputBox.value); undo = action; return showReady(action) }
 
   const git = (repo: any, ...args: string[]) => execFileSync("git", args, { cwd: repo.rootUri.fsPath, encoding: "utf8" })
   const stage = (repo: any, file: string, text: string) => { writeFileSync(join(repo.rootUri.fsPath, file), text); git(repo, "add", file) }
@@ -147,6 +147,20 @@ export async function run(): Promise<void> {
       assert.deepEqual(steps, ["Reading staged changes...", "Connecting to OpenCode...", "Writing with github-copilot/auto..."])
       assert.deepEqual(ready, ["feat: toast"], "shown once, after the box is filled")
     }],
+    ["Undo puts the replaced text back, even after an edit", async () => {
+      one.inputBox.value = "my draft\n\nwith a body"; replies = ["feat: first"]
+      await click(one)
+      one.inputBox.value += " edited"
+      undo!()
+      assert.equal(one.inputBox.value, "my draft\n\nwith a body")
+    }],
+    ["Undo is offered only when different text was replaced", async () => {
+      for (const [before, offered] of [["", false], ["  \n", false], ["feat: same", false], ["feat: other", true]] as const) {
+        one.inputBox.value = before; replies = ["feat: same"]
+        await click(one)
+        assert.equal(undo !== undefined, offered, JSON.stringify(before))
+      }
+    }],
     ["Cancel in the toast leaves the box alone and shows nothing else", async () => {
       one.inputBox.value = "mine"; replies = ["hang"]
       const done = click(one)
@@ -192,7 +206,7 @@ export async function run(): Promise<void> {
   ]
   let failed = 0
   for (const [name, body] of tests) {
-    replies = []; asked = []; opened = []; steps = []; ready = []; problems = []; closed = 0; confirm = false; answer = () => undefined
+    replies = []; asked = []; opened = []; undo = undefined; steps = []; ready = []; problems = []; closed = 0; confirm = false; answer = () => undefined
     try {
       await Promise.race([body(), sleep(12_000).then(() => { throw new Error("test timed out") })])
       report(`pass  ${name}`)
