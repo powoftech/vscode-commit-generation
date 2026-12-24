@@ -20,7 +20,7 @@
       "supported": false
     }
   },
-  "activationEvents": [],
+  "activationEvents": ["onStartupFinished"],
   "contributes": {
     "commands": [
       {

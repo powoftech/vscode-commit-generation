@@ -65,6 +65,8 @@ A validator enforces the format. It cannot prove the model picked the right type
   nothing. An effort that is no longer offered is an error, never replaced silently.
 - Shortcut: `Ctrl+Alt+M`, or `Cmd+Alt+M` on macOS. One run at a time per window.
 - Button becomes Stop while running.
+- The status bar shows the model and effort in windows with a Git repository. A
+  click opens the picker. It reads only the setting and never starts OpenCode.
 - A toast shows the current step until the run ends. It has Cancel but no close
   button. VS Code still lets the user hide it with `Esc`; the run continues, and
   the progress bar in the Source Control view stays.
@@ -90,7 +92,8 @@ A validator enforces the format. It cannot prove the model picked the right type
 
 ## Performance
 
-- Activate when used, not at startup; load the client on first use.
+- Activate once VS Code has finished starting, because the status bar item needs it.
+  Do not connect to OpenCode before first use.
 - Read the diff and connect to OpenCode in parallel.
 - Cap the diff at 60,000 characters, smallest files first. Send the file list with
   line counts, up to 20,000 characters; omit contents of lockfiles, generated files

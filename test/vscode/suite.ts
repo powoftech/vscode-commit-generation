@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import * as vscode from "vscode"
 import type { Action } from "../../src/errors"
@@ -18,12 +18,9 @@ const PLAIN: Model = { providerID: "plain", id: "model", name: "Plain", variants
 
 export async function run(): Promise<void> {
   const extension = vscode.extensions.getExtension<{ hooks: Hooks }>("powoftech.one-click-commit-message")!
-  assert.equal(extension.isActive, false, "must not activate at startup")
-  // Started first, so its own startup is not counted as ours.
+  await until("activation after startup", () => extension.isActive)
   const api = (await vscode.extensions.getExtension("vscode.git")!.activate()).getAPI(1)
-  const started = performance.now()
-  const { hooks } = await extension.activate()
-  report(`activation, including VS Code's overhead: ${(performance.now() - started).toFixed(1)} ms`)
+  const { hooks } = extension.exports
   await until("both repositories", () => api.repositories.length === 2)
   const [one, two] = ["one", "two"].map(name => api.repositories.find((repo: any) => repo.rootUri.path.endsWith(`/${name}`)))
   const settings = () => vscode.workspace.getConfiguration("oneClickCommitMessage")
@@ -42,6 +39,7 @@ export async function run(): Promise<void> {
     },
     async watchModels(onModels) { onModels([{ ...AUTO, id: "phantom", name: "Phantom" }], false); await sleep(150); onModels(models, true) },
   }
+  const { directory } = hooks.backend as unknown as { directory: string }
   hooks.backend = backend
   hooks.showProblem = async (text, actions) => { problems.push({ text, actions }); return answer(actions) }
   let confirm = false
@@ -73,6 +71,11 @@ export async function run(): Promise<void> {
   }
 
   const tests: [string, () => Promise<void>][] = [
+    ["starting up shows the status bar item without contacting OpenCode", async () => {
+      assert.equal(hooks.status.text, "$(sparkle) Choose model")
+      assert.match(directory, /powoftech\.one-click-commit-message/)
+      assert.equal(existsSync(directory), false, "connecting would create this folder first")
+    }],
     ["first run shows the picker, remembers the choice and continues", async () => {
       stage(one, "a.txt", "a\nb\n")
       replies = ["feat: add b"]
@@ -86,6 +89,7 @@ export async function run(): Promise<void> {
     }],
     ["a chosen reasoning effort is saved, highlighted next time and used", async () => {
       assert.equal(await chooseModel(enter, down, down, enter), "github-copilot/auto#balance")
+      assert.equal(hooks.status.text, "$(sparkle) github-copilot/auto · balance")
       assert.equal(await chooseModel(enter, enter), "github-copilot/auto#balance")
       replies = ["feat: effort"]
       await click(one)
@@ -193,6 +197,7 @@ export async function run(): Promise<void> {
       await settings().update("model", "auto", vscode.ConfigurationTarget.Global)
       await click(one)
       assert.ok(problems[0]!.actions.includes("chooseModel"))
+      assert.equal(hooks.status.text, "$(sparkle) Choose model")
       await settings().update("model", "github-copilot/auto", vscode.ConfigurationTarget.Global)
     }],
     ["without a clicked repository it asks which one", async () => {

@@ -9,6 +9,8 @@ interface GitApi {
   readonly onDidChangeState: vscode.Event<string>
   readonly git: { readonly path: string }
   readonly repositories: Repository[]
+  readonly onDidOpenRepository: vscode.Event<Repository>
+  readonly onDidCloseRepository: vscode.Event<Repository>
   getRepository(uri: vscode.Uri): Repository | null
 }
 export interface Repository {
@@ -36,6 +38,19 @@ async function gitApi(): Promise<GitApi> {
     })
   }
   return api
+}
+
+/** Reports whether any repository is open, now and whenever that may have changed. Reports nothing if Git is unavailable. */
+export function watchRepositories(onChange: (any: boolean) => void): vscode.Disposable {
+  const listeners: vscode.Disposable[] = []
+  let disposed = false
+  gitApi().then(api => {
+    if (disposed) return
+    const report = () => onChange(api.repositories.length > 0)
+    listeners.push(api.onDidOpenRepository(report), api.onDidCloseRepository(report))
+    report()
+  }, () => {})
+  return new vscode.Disposable(() => { disposed = true; for (const listener of listeners) listener.dispose() })
 }
 
 /** The clicked repository, else the only one, else asks. Undefined means the user dismissed the question. */

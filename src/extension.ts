@@ -5,6 +5,7 @@ import { generate, type Step } from "./generate"
 import { pickRepository, readStagedChanges, type Repository, stageAll } from "./git"
 import { pickModel, readModel, saveModel } from "./models"
 import { type Backend, describeModel, OpenCodeBackend } from "./opencode"
+import { createStatus } from "./status"
 
 const LINKS = {
   installGuide: "https://opencode.ai/docs/",
@@ -18,6 +19,7 @@ export interface Hooks {
   confirmSecrets(secrets: Prepared["secrets"]): Promise<boolean>
   showProgress: typeof showProgress
   showReady: typeof showReady
+  readonly status: vscode.StatusBarItem
 }
 
 let running: AbortController | undefined
@@ -27,7 +29,7 @@ export function activate(context: vscode.ExtensionContext): { hooks: Hooks } | u
   const output = vscode.window.createOutputChannel("One-Click Commit Message", { log: true })
   const log = (line: string) => output.info(line)
   backend = new OpenCodeBackend(context.globalStorageUri.fsPath, log)
-  const hooks: Hooks = { backend, showProblem, confirmSecrets, showProgress, showReady }
+  const hooks: Hooks = { backend, showProblem, confirmSecrets, showProgress, showReady, status: createStatus(context.subscriptions) }
 
   const setRunning = (controller: AbortController | undefined) => {
     running = controller

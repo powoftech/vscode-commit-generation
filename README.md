@@ -20,6 +20,8 @@ This is an independent project, not affiliated with OpenCode.
 2. Click ✨, or press `Ctrl+Alt+M` (`Cmd+Alt+M` on macOS). The first time, choose a model and, if it offers any, a reasoning effort.
 3. Review the message and commit. Text already in the commit box is replaced; **Undo** in the "ready" notification puts it back.
 
+The status bar shows the current model and reasoning effort. Click it to change them. To hide it, right-click the status bar.
+
 While a message is being generated, a notification shows the current step. Click **Cancel** there, or the Stop button in Source Control, to stop and keep your commit box as it was. Pressing `Esc` only hides the notification.
 
 | Command | Purpose |
