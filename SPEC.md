@@ -32,7 +32,8 @@ the staged changes into a Conventional Commits 1.0.0 message in the commit box.
    specific errors.
    If the connection drops, or the provider rejects a model that OpenCode lists
    (Copilot's Auto routing does this when it times out), try once more in a new
-   session.
+   session. With a reasoning effort, the same timeout is reported as "could not
+   select tier" and is handled the same way.
 7. Replace the commit box text. On failure or cancel, leave it untouched.
 
 The reply is buffered, not streamed into the commit box, so an invalid or

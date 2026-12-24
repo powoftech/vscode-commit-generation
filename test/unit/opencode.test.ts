@@ -45,9 +45,17 @@ test.each([
   [{ type: "provider.invalid-request", message: "The requested model is not supported.", status: 400 }, "no-model"],
   [{ message: "Model not found: x" }, "no-model"],
   [{ message: "Variant unavailable for github-copilot/auto: max", status: 400 }, "no-effort"],
+  [{ type: "unknown", message: "Copilot Auto tier 'balance' is not enabled for this account" }, "no-effort"],
   [{ type: "provider.overloaded", status: 529 }, "failed"],
   [{}, "failed"],
 ] as [object, Problem][])("maps %j to %s", (error, problem) => expect(fromModelError(error).problem).toBe(problem))
+
+test("Copilot's Auto routing timing out is temporary, a missing effort is not", () => {
+  expect(fromModelError({ type: "unknown", message: "Copilot Auto could not select tier 'intelligence'" }).transient).toBe(true)
+  expect(fromModelError({ message: "The requested model is not supported.", status: 400 }).transient).toBe(true)
+  expect(fromModelError({ message: "Variant unavailable for github-copilot/auto: max" }).transient).toBe(false)
+  expect(fromModelError({ message: "Copilot Auto tier 'balance' is not enabled for this account" }).transient).toBe(false)
+})
 
 test("every action has a label", () => {
   for (const problem of ["no-opencode", "nothing-staged", "failed"] as const) {

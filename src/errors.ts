@@ -46,12 +46,13 @@ export function fromModelError(error: { type?: string; message?: string; status?
   const type = error.type ?? "", message = error.message ?? ""
   const detail = [type, error.status, message].filter(Boolean).join(" ")
   const problem: Problem =
-    /variant unavailable/i.test(message) ? "no-effort"
+    /variant unavailable|auto tier .* is not enabled/i.test(message) ? "no-effort"
     : /free-limit/.test(type) || /free usage limit/i.test(message) ? "free-limit"
     : error.status === 401 || error.status === 403 || /auth/i.test(type) ? "auth"
     : error.status === 429 || /rate|quota/i.test(type) ? "rate-limit"
     : /model.*(?:not[ -]?(?:found|supported|available)|unavailable)|unsupported.?model/i.test(`${type} ${message}`) ? "no-model"
     : "failed"
   // The model was in OpenCode's list, so "unknown model" is usually Copilot's Auto routing timing out.
-  return new CommitMessageError(problem, detail, problem === "no-model")
+  // With a reasoning effort, OpenCode reports the same timeout as "could not select tier".
+  return new CommitMessageError(problem, detail, problem === "no-model" || /auto could not select/i.test(message))
 }
