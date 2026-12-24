@@ -77,7 +77,7 @@
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "markdownDescription": "OpenCode model as `provider/model`, for example `github-copilot/auto`. Leave empty to be asked on first use. [Choose a model](command:oneClickCommitMessage.chooseModel)"
+          "markdownDescription": "OpenCode model as `provider/model`, for example `github-copilot/auto`. Add `#` and a reasoning effort if the model offers any, for example `github-copilot/auto#balance`. Leave empty to be asked on first use. [Choose a model](command:oneClickCommitMessage.chooseModel)"
         },
         "oneClickCommitMessage.instructions": {
           "type": "string",

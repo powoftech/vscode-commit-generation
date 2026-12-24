@@ -5,7 +5,7 @@ import { join } from "node:path"
 import * as vscode from "vscode"
 import type { Action } from "../../src/errors"
 import type { Hooks } from "../../src/extension"
-import type { Backend, Model } from "../../src/opencode"
+import type { Backend, Model, ModelRef } from "../../src/opencode"
 
 const report = (line: string) => appendFileSync(process.env.OCCM_REPORT!, `${line}\n`)
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -13,7 +13,8 @@ const until = async (what: string, check: () => unknown) => {
   for (let i = 0; i < 200; i++) { if (await check()) return; await sleep(50) }
   throw new Error(`Timed out waiting for ${what}`)
 }
-const AUTO: Model = { providerID: "github-copilot", id: "auto", name: "Auto" }
+const AUTO: Model = { providerID: "github-copilot", id: "auto", name: "Auto", variants: ["efficiency", "balance"] }
+const PLAIN: Model = { providerID: "plain", id: "model", name: "Plain", variants: [] }
 
 export async function run(): Promise<void> {
   const extension = vscode.extensions.getExtension<{ hooks: Hooks }>("powoftech.one-click-commit-message")!
@@ -27,11 +28,13 @@ export async function run(): Promise<void> {
   const [one, two] = ["one", "two"].map(name => api.repositories.find((repo: any) => repo.rootUri.path.endsWith(`/${name}`)))
   const settings = () => vscode.workspace.getConfiguration("oneClickCommitMessage")
 
+  let opened: ModelRef[] = []
   let replies: (string | "hang")[] = [], asked: string[] = [], closed = 0, problems: { text: string; actions: Action[] }[] = []
   let answer: (actions: Action[]) => Action | undefined = () => undefined
   let models: Model[] = [AUTO]
   const backend: Backend = {
-    async open() {
+    async open(model) {
+      opened.push(model)
       return {
         async ask(text) { asked.push(text); const reply = replies.shift(); return reply === undefined || reply === "hang" ? new Promise<string>(() => {}) : reply },
         async close() { closed++ },
@@ -57,16 +60,45 @@ export async function run(): Promise<void> {
   const stage = (repo: any, file: string, text: string) => { writeFileSync(join(repo.rootUri.fsPath, file), text); git(repo, "add", file) }
   const click = (repo?: any) => vscode.commands.executeCommand("oneClickCommitMessage.generate", repo && { rootUri: repo.rootUri })
 
+  const press = async (...commands: string[]) => {
+    for (const command of commands) { await vscode.commands.executeCommand(`workbench.action.${command}`); await sleep(150) }
+  }
+  const [enter, down, back, escape] = ["acceptSelectedQuickOpenItem", "quickOpenSelectNext", "quickInputBack", "closeQuickOpen"] as const
+  const chooseModel = async (...commands: string[]) => {
+    const done = vscode.commands.executeCommand("oneClickCommitMessage.chooseModel")
+    await sleep(700)
+    await press(...commands)
+    await done
+    return settings().get("model")
+  }
+
   const tests: [string, () => Promise<void>][] = [
     ["first run shows the picker, remembers the choice and continues", async () => {
       stage(one, "a.txt", "a\nb\n")
       replies = ["feat: add b"]
       const done = click(one)
       await sleep(700)
-      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem")
+      await press(enter, enter)
       await done
-      assert.equal(settings().get("model"), "github-copilot/auto")
+      assert.equal(settings().get("model"), "github-copilot/auto", "Default is highlighted first")
       assert.equal(one.inputBox.value, "feat: add b")
+      assert.deepEqual(opened, [{ providerID: "github-copilot", id: "auto" }])
+    }],
+    ["a chosen reasoning effort is saved, highlighted next time and used", async () => {
+      assert.equal(await chooseModel(enter, down, down, enter), "github-copilot/auto#balance")
+      assert.equal(await chooseModel(enter, enter), "github-copilot/auto#balance")
+      replies = ["feat: effort"]
+      await click(one)
+      assert.deepEqual(opened, [{ providerID: "github-copilot", id: "auto", variant: "balance" }])
+      assert.equal(steps.at(-1), "Writing with github-copilot/auto · balance...")
+      assert.equal(await chooseModel(enter, down, enter), "github-copilot/auto", "Default clears it, wrapping around from the last row")
+    }],
+    ["Back returns to the models, and Escape in the second step saves nothing", async () => {
+      models = [AUTO, PLAIN]
+      assert.equal(await chooseModel(enter, down, escape), "github-copilot/auto")
+      assert.equal(await chooseModel(enter, back, down, enter), "plain/model", "a model without efforts has no second step")
+      assert.equal(await chooseModel(down, enter, enter), "github-copilot/auto")
+      models = [AUTO]
     }],
     ["replaces existing text and uses only the clicked repository", async () => {
       one.inputBox.value = "old text"; two.inputBox.value = "keep me"
@@ -160,7 +192,7 @@ export async function run(): Promise<void> {
   ]
   let failed = 0
   for (const [name, body] of tests) {
-    replies = []; asked = []; steps = []; ready = []; problems = []; closed = 0; confirm = false; answer = () => undefined
+    replies = []; asked = []; opened = []; steps = []; ready = []; problems = []; closed = 0; confirm = false; answer = () => undefined
     try {
       await Promise.race([body(), sleep(12_000).then(() => { throw new Error("test timed out") })])
       report(`pass  ${name}`)

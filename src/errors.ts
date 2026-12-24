@@ -1,6 +1,6 @@
 export type Problem =
   | "no-repo" | "nothing-staged" | "conflicts"
-  | "no-opencode" | "old-opencode" | "no-model" | "free-limit" | "auth" | "rate-limit"
+  | "no-opencode" | "old-opencode" | "no-model" | "no-effort" | "free-limit" | "auth" | "rate-limit"
   | "timeout" | "invalid-message" | "failed"
 
 export type Action = "stageAll" | "installGuide" | "setupGuide" | "chooseModel" | "retry" | "showLog"
@@ -30,6 +30,7 @@ const PROBLEMS: Record<Problem, { text: string; actions: Action[] }> = {
   "no-opencode": { text: "OpenCode is not installed, or VS Code cannot find it. If you just installed it, restart VS Code.", actions: ["installGuide", "retry"] },
   "old-opencode": { text: "OpenCode 2 or later is required.", actions: ["installGuide", "retry"] },
   "no-model": { text: "The chosen model is not available in OpenCode.", actions: ["chooseModel", "setupGuide"] },
+  "no-effort": { text: "The chosen reasoning effort is not available for this model.", actions: ["chooseModel"] },
   "free-limit": { text: "This free model only works inside OpenCode. Choose another model.", actions: ["chooseModel"] },
   "auth": { text: "The model provider rejected your sign-in. Connect it again in OpenCode.", actions: ["setupGuide", "chooseModel", "showLog"] },
   "rate-limit": { text: "The model provider's usage limit was reached.", actions: ["retry", "chooseModel", "showLog"] },
@@ -45,7 +46,8 @@ export function fromModelError(error: { type?: string; message?: string; status?
   const type = error.type ?? "", message = error.message ?? ""
   const detail = [type, error.status, message].filter(Boolean).join(" ")
   const problem: Problem =
-    /free-limit/.test(type) || /free usage limit/i.test(message) ? "free-limit"
+    /variant unavailable/i.test(message) ? "no-effort"
+    : /free-limit/.test(type) || /free usage limit/i.test(message) ? "free-limit"
     : error.status === 401 || error.status === 403 || /auth/i.test(type) ? "auth"
     : error.status === 429 || /rate|quota/i.test(type) ? "rate-limit"
     : /model.*(?:not[ -]?(?:found|supported|available)|unavailable)|unsupported.?model/i.test(`${type} ${message}`) ? "no-model"

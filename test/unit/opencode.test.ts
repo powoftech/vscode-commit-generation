@@ -1,13 +1,32 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { ACTION_LABELS, describeProblem, fromModelError, type Problem } from "../../src/errors"
-import { cliCommand, formatModel, isFreeTier, parseModel } from "../../src/opencode"
+import { cliCommand, describeModel, findProblem, formatModel, isFreeTier, parseModel } from "../../src/opencode"
 
 test("model names", () => {
   expect(parseModel("github-copilot/auto")).toEqual({ providerID: "github-copilot", id: "auto" })
   expect(parseModel("router/org/model")).toEqual({ providerID: "router", id: "org/model" })
   for (const bad of ["", "auto", "/auto", "copilot/"]) expect(parseModel(bad)).toBeUndefined()
   expect(formatModel({ providerID: "a", id: "b/c" })).toBe("a/b/c")
+  expect(describeModel({ providerID: "a", id: "b/c" })).toBe("a/b/c")
+})
+
+test("model names with a reasoning effort", () => {
+  const model = { providerID: "router", id: "org/model", variant: "low" }
+  expect(parseModel("router/org/model#low")).toEqual(model)
+  expect(parseModel(" router/org/model # low ")).toEqual(model)
+  expect(formatModel(model)).toBe("router/org/model#low")
+  expect(describeModel(model)).toBe("router/org/model · low")
+  for (const bad of ["a/b#", "a/b# ", "a/#low", "a#low", "a/b#c#d"]) expect(parseModel(bad)).toBeUndefined()
+})
+
+test("a model and its effort must both be available", () => {
+  const listed = [{ providerID: "p", id: "m", enabled: true, variants: [{ id: "low" }] }, { providerID: "p", id: "off", enabled: false, variants: [] }]
+  expect(findProblem(listed, { providerID: "p", id: "m" })).toBeUndefined()
+  expect(findProblem(listed, { providerID: "p", id: "m", variant: "low" })).toBeUndefined()
+  expect(findProblem(listed, { providerID: "p", id: "m", variant: "max" })).toBe("no-effort")
+  expect(findProblem(listed, { providerID: "p", id: "off" })).toBe("no-model")
+  expect(findProblem(listed, { providerID: "other", id: "m", variant: "low" })).toBe("no-model")
 })
 
 test("only OpenCode's own zero-cost models count as free", () => {
@@ -25,6 +44,7 @@ test.each([
   [{ status: 429 }, "rate-limit"],
   [{ type: "provider.invalid-request", message: "The requested model is not supported.", status: 400 }, "no-model"],
   [{ message: "Model not found: x" }, "no-model"],
+  [{ message: "Variant unavailable for github-copilot/auto: max", status: 400 }, "no-effort"],
   [{ type: "provider.overloaded", status: 529 }, "failed"],
   [{}, "failed"],
 ] as [object, Problem][])("maps %j to %s", (error, problem) => expect(fromModelError(error).problem).toBe(problem))

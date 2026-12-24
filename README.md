@@ -17,7 +17,7 @@ This is an independent project, not affiliated with OpenCode.
 ## Use
 
 1. Stage your changes.
-2. Click ✨, or press `Ctrl+Alt+M` (`Cmd+Alt+M` on macOS). The first time, choose a model.
+2. Click ✨, or press `Ctrl+Alt+M` (`Cmd+Alt+M` on macOS). The first time, choose a model and, if it offers any, a reasoning effort.
 3. Review the message and commit. Existing text in the commit box is replaced.
 
 While a message is being generated, a notification shows the current step. Click **Cancel** there, or the Stop button in Source Control, to stop and keep your commit box as it was. Pressing `Esc` only hides the notification.
@@ -26,12 +26,12 @@ While a message is being generated, a notification shows the current step. Click
 |---|---|
 | Generate Commit Message | Same as the ✨ button |
 | Stop Generating Commit Message | Same as the Stop button |
-| Choose Model | Change the model |
+| Choose Model | Change the model and its reasoning effort |
 | Show Log | Timings and errors, without your code or messages |
 
 | Setting | Purpose |
 |---|---|
-| `oneClickCommitMessage.model` | OpenCode model, as `provider/model` |
+| `oneClickCommitMessage.model` | OpenCode model, as `provider/model`, or `provider/model#effort` |
 | `oneClickCommitMessage.instructions` | Extra guidance. The format rules always apply |
 | `oneClickCommitMessage.language` | Language of the description and body |
 | `oneClickCommitMessage.exclude` | Extra files whose contents are not sent |

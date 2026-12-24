@@ -4,7 +4,7 @@ import { ACTION_LABELS, type Action, CommitMessageError, describeProblem } from 
 import { generate, type Step } from "./generate"
 import { pickRepository, readStagedChanges, type Repository, stageAll } from "./git"
 import { pickModel, readModel, saveModel } from "./models"
-import { type Backend, formatModel, OpenCodeBackend } from "./opencode"
+import { type Backend, describeModel, OpenCodeBackend } from "./opencode"
 
 const LINKS = {
   installGuide: "https://opencode.ai/docs/",
@@ -35,7 +35,7 @@ export function activate(context: vscode.ExtensionContext): { hooks: Hooks } | u
   }
 
   const chooseModel = async () => {
-    const model = await pickModel(hooks.backend, readModel().raw, () => open("setupGuide"))
+    const model = await pickModel(hooks.backend, readModel().model, () => open("setupGuide"))
     if (model) await saveModel(model)
     return model
   }
@@ -57,7 +57,7 @@ export function activate(context: vscode.ExtensionContext): { hooks: Hooks } | u
         exclude: settings.get<string[]>("exclude", []),
         readChanges: signal => readStagedChanges(repository, signal),
         confirmSecrets: secrets => hooks.confirmSecrets(secrets),
-        onStep: step => report(describeStep(step, formatModel(model))),
+        onStep: step => report(describeStep(step, describeModel(model))),
         log,
       }, controller.signal))
       if (message === undefined || controller.signal.aborted) return

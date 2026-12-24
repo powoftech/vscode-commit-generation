@@ -6,8 +6,9 @@ import { OpenCode, type OpenCodeClient } from "@opencode/client"
 import { Service } from "@opencode/client/service"
 import { CommitMessageError, fromModelError } from "./errors"
 
-export interface Model { providerID: string; id: string; name: string }
-export interface ModelRef { providerID: string; id: string }
+/** `variant` is OpenCode's name for a reasoning effort. Without one, the model's default applies. */
+export interface ModelRef { providerID: string; id: string; variant?: string }
+export interface Model { providerID: string; id: string; name: string; variants: string[] }
 
 export interface Conversation {
   ask(text: string): Promise<string>
@@ -31,12 +32,25 @@ const EVENTS = [
   "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
 ] as const
 
-export const formatModel = (model: ModelRef) => `${model.providerID}/${model.id}`
+/** The form OpenCode uses too: `provider/model`, or `provider/model#variant`. */
+export const formatModel = ({ providerID, id, variant }: ModelRef) => `${providerID}/${id}${variant ? `#${variant}` : ""}`
+
+/** The same for people to read. */
+export const describeModel = ({ providerID, id, variant }: ModelRef) => `${providerID}/${id}${variant ? ` · ${variant}` : ""}`
 
 export function parseModel(value: string): ModelRef | undefined {
-  const slash = value.indexOf("/")
-  if (slash < 1 || slash === value.length - 1) return undefined
-  return { providerID: value.slice(0, slash).trim(), id: value.slice(slash + 1).trim() }
+  const [, providerID, id, variant] = /^([^/]+)\/([^#]+)(?:#([^#]+))?$/.exec(value)?.map(part => part?.trim()) ?? []
+  if (!providerID || !id || variant === "") return undefined
+  return { providerID, id, ...(variant && { variant }) }
+}
+
+interface Listed { providerID: string; id: string; enabled: boolean; variants: readonly { id: string }[] }
+
+/** Why OpenCode cannot use this model right now, or undefined if it can. */
+export function findProblem(listed: readonly Listed[], model: ModelRef): "no-model" | "no-effort" | undefined {
+  const found = listed.find(item => item.enabled && item.id === model.id && item.providerID === model.providerID)
+  if (!found) return "no-model"
+  return model.variant && !found.variants.some(variant => variant.id === model.variant) ? "no-effort" : undefined
 }
 
 /** npm installs OpenCode on Windows as a .cmd file, which Node can only start through cmd.exe. */
@@ -138,8 +152,9 @@ export class OpenCodeBackend implements Backend {
     const deadline = this.modelDeadline()
     while (true) {
       const { data } = await client.model.list({ location: { directory: this.directory } }, { signal })
-      if (data.some(item => item.enabled && item.id === model.id && item.providerID === model.providerID)) return
-      if (Date.now() > deadline) throw new CommitMessageError("no-model", `${formatModel(model)} is not in OpenCode's model list`)
+      const problem = findProblem(data, model)
+      if (!problem) return
+      if (Date.now() > deadline) throw new CommitMessageError(problem, `${formatModel(model)} is not in OpenCode's model list`)
       await sleep(200, signal)
     }
   }
@@ -150,7 +165,7 @@ export class OpenCodeBackend implements Backend {
     await this.waitForModel(client, model, signal)
     const { id: sessionID } = await client.session.create({
       title: TITLE,
-      model: { id: model.id, providerID: model.providerID },
+      model: { id: model.id, providerID: model.providerID, ...(model.variant && { variant: model.variant }) },
       location: { directory: this.directory },
       permissions: [{ action: "*", resource: "*", effect: "deny" }],
     })
@@ -241,7 +256,7 @@ export class OpenCodeBackend implements Backend {
       const { data } = await client.model.list({ location: { directory: this.directory } }, { signal })
       const models = data
         .filter(model => model.enabled && (model.type ?? "chat") === "chat" && model.status !== "deprecated" && !isFreeTier(model))
-        .map(({ providerID, id, name }) => ({ providerID, id, name }))
+        .map(({ providerID, id, name, variants }) => ({ providerID, id, name, variants: variants.map(variant => variant.id) }))
       const settled = Date.now() > deadline
       const current = JSON.stringify([models, settled])
       if (current !== previous) onModels(models, settled)

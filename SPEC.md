@@ -58,6 +58,10 @@ A validator enforces the format. It cannot prove the model picked the right type
 ## UI
 
 - First use without a chosen model: show the picker, remember the choice, continue.
+- Models that offer reasoning efforts (OpenCode calls them variants) get a second
+  step. "Default" sends none and is highlighted, unless the model is the current
+  one, whose effort is then highlighted. Back returns to the models; `Esc` saves
+  nothing. An effort that is no longer offered is an error, never replaced silently.
 - Shortcut: `Ctrl+Alt+M`, or `Cmd+Alt+M` on macOS. One run at a time per window.
 - Button becomes Stop while running.
 - A toast shows the current step until the run ends. It has Cancel but no close
@@ -71,12 +75,13 @@ A validator enforces the format. It cannot prove the model picked the right type
 | Nothing staged | Stage all |
 | OpenCode missing or v1 | Open install guide |
 | No provider or model | Choose model / open setup guide |
+| Reasoning effort no longer offered | Choose model |
 | Request failed or timed out | Retry, Show log |
 | Possible secret in the diff | Cancel (default), Send anyway |
 
 ## Settings
 
-- `model`: `provider/model`; empty means ask on first use. Set through a picker.
+- `model`: `provider/model`, or `provider/model#effort` as OpenCode writes it; empty means ask on first use. Set through a picker.
 - `instructions`: extra guidance; cannot override the message rules.
 - `language`: language of the description and body; default English.
 - `exclude`: extra globs whose contents are not sent.
