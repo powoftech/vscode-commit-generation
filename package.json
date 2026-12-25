@@ -52,12 +52,12 @@
       "scm/title": [
         {
           "command": "oneClickCommitMessage.generate",
-          "group": "navigation@-1",
+          "group": "navigation@-1.5",
           "when": "scmProvider == git && !oneClickCommitMessage.running"
         },
         {
           "command": "oneClickCommitMessage.stop",
-          "group": "navigation@-1",
+          "group": "navigation@-1.5",
           "when": "scmProvider == git && oneClickCommitMessage.running"
         }
       ]
