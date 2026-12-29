@@ -1,28 +1,39 @@
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises"
-import { delimiter, join } from "node:path"
+import { delimiter, isAbsolute, join, relative } from "node:path"
 import { OpenCode, type OpenCodeClient } from "@opencode/client"
 import { Service } from "@opencode/client/service"
+import type { PermissionRule } from "./diff"
 import { CommitMessageError, fromModelError } from "./errors"
 
 /** `variant` is OpenCode's name for a reasoning effort. Without one, the model's default applies. */
 export interface ModelRef { providerID: string; id: string; variant?: string }
 export interface Model { providerID: string; id: string; name: string; variants: string[] }
 
+/** A tool the agent is using. */
+export interface Activity { tool: string; input: Record<string, unknown> }
+export interface Reply { text: string; toolCalls: number }
+
 export interface Conversation {
-  ask(text: string): Promise<string>
-  /** Stops any running request and deletes the session. Never throws. */
-  close(): Promise<void>
+  /** Reports each tool the agent uses, and undefined when the model goes on after one. */
+  ask(text: string, onActivity?: (activity: Activity | undefined) => void): Promise<Reply>
+  /** Stops any running request, then deletes the session, or keeps it under the given title. Never throws. */
+  close(keepAs?: string): Promise<void>
 }
 
+/** Where the agent works and what it may do there. */
+export interface Workspace { directory: string; permissions: PermissionRule[] }
+
 export interface Backend {
-  open(model: ModelRef, signal: AbortSignal): Promise<Conversation>
+  open(model: ModelRef, workspace: Workspace, signal: AbortSignal): Promise<Conversation>
   /** Reports the model list now and whenever it changes, until aborted. */
   watchModels(onModels: (models: Model[], settled: boolean) => void, signal: AbortSignal): Promise<void>
 }
 
 const TITLE = "One-Click Commit Message"
+/** Named, so that a custom default agent cannot change the result. */
+const AGENT = "build"
 const LEFTOVER_AGE = 10 * 60_000
 const MODEL_WAIT = 10_000
 /** A service that has just started was seen to need 17 s before it listed Copilot's Auto model. */
@@ -30,6 +41,7 @@ const MODEL_WAIT_AFTER_START = 30_000
 const EVENTS = [
   "session.step.started", "session.text.ended", "session.retry.scheduled",
   "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
+  "session.tool.input.started", "session.tool.called", "session.tool.failed", "permission.asked",
 ] as const
 
 /** The form OpenCode uses too: `provider/model`, or `provider/model#variant`. */
@@ -43,6 +55,28 @@ export function parseModel(value: string): ModelRef | undefined {
   if (!providerID || !id || variant === "") return undefined
   return { providerID, id, ...(variant && { variant }) }
 }
+
+const MAX_TARGET = 60
+
+/** What the agent is doing, for the progress toast. */
+export function describeActivity({ tool, input }: Activity, directory: string): string {
+  const text = (value: unknown) => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : ""
+  const short = (value: string) => value.length > MAX_TARGET ? `${value.slice(0, MAX_TARGET - 1)}…` : value
+  if (tool === "read") {
+    const raw = text(input.path)
+    const inside = isAbsolute(raw) ? relative(directory, raw) : raw
+    const path = inside.replaceAll("\\", "/")
+    // The end of a path says more than its start.
+    return path && path !== "." ? `Reading ${path.length > MAX_TARGET ? `…${path.slice(1 - MAX_TARGET)}` : path}...` : "Reading the project folder..."
+  }
+  const pattern = short(text(input.pattern))
+  if (tool === "grep" && pattern) return `Searching for "${pattern}"...`
+  if (tool === "glob" && pattern) return `Looking for ${pattern}...`
+  return "Looking at the code..."
+}
+
+/** VS Code writes Windows drives in lowercase. OpenCode started in a terminal does not, and would see another folder. */
+export const canonicalDirectory = (path: string) => path.replace(/^[a-z](?=:[\\/])/, drive => drive.toUpperCase())
 
 interface Listed { providerID: string; id: string; enabled: boolean; variants: readonly { id: string }[] }
 
@@ -65,6 +99,7 @@ export function cliCommand(env = process.env, platform = process.platform, exist
 }
 
 export class OpenCodeBackend implements Backend {
+  /** An empty folder for listing models, so no project settings are loaded for that. */
   private readonly directory: string
   private readonly records: string
   private cleaned = false
@@ -75,7 +110,6 @@ export class OpenCodeBackend implements Backend {
 
   /** `storage` is a folder only this extension uses. */
   constructor(storage: string, private readonly log: (line: string) => void) {
-    // Sessions run in an empty folder, so no project instructions or files are picked up.
     this.directory = join(storage, "empty")
     this.records = join(storage, "sessions")
   }
@@ -148,10 +182,10 @@ export class OpenCodeBackend implements Backend {
   }
 
   /** The list is empty or wrong for a moment after OpenCode starts, so one look is not enough. */
-  private async waitForModel(client: OpenCodeClient, model: ModelRef, signal: AbortSignal): Promise<void> {
+  private async waitForModel(client: OpenCodeClient, model: ModelRef, directory: string, signal: AbortSignal): Promise<void> {
     const deadline = this.modelDeadline()
     while (true) {
-      const { data } = await client.model.list({ location: { directory: this.directory } }, { signal })
+      const { data } = await client.model.list({ location: { directory } }, { signal })
       const problem = findProblem(data, model)
       if (!problem) return
       if (Date.now() > deadline) throw new CommitMessageError(problem, `${formatModel(model)} is not in OpenCode's model list`)
@@ -159,23 +193,28 @@ export class OpenCodeBackend implements Backend {
     }
   }
 
-  async open(model: ModelRef, signal: AbortSignal): Promise<Conversation> {
+  async open(model: ModelRef, workspace: Workspace, signal: AbortSignal): Promise<Conversation> {
+    const directory = canonicalDirectory(workspace.directory)
     const client = await this.connect()
     signal.throwIfAborted()
-    await this.waitForModel(client, model, signal)
+    await this.waitForModel(client, model, directory, signal)
     const { id: sessionID } = await client.session.create({
       title: TITLE,
+      agent: AGENT,
       model: { id: model.id, providerID: model.providerID, ...(model.variant && { variant: model.variant }) },
-      location: { directory: this.directory },
-      permissions: [{ action: "*", resource: "*", effect: "deny" }],
+      location: { directory },
+      permissions: workspace.permissions,
     })
     const stream = new AbortController()
     let running = false
     let closing: Promise<void> | undefined
-    const close = () => closing ??= this.track(async () => {
+    const close = (keepAs?: string) => closing ??= this.track(async () => {
       stream.abort()
       if (running) await client.session.interrupt({ sessionID }, { signal: AbortSignal.timeout(5000) }).catch(error => this.log(`Could not stop the request: ${describe(error)}`))
-      await this.removeSession(client, sessionID)
+      if (keepAs === undefined) return this.removeSession(client, sessionID)
+      // Forget it first, so that no later cleanup can delete it.
+      await rm(join(this.records, sessionID), { force: true })
+      await client.session.update({ sessionID, title: keepAs }, { signal: AbortSignal.timeout(5000) })
     })
 
     try {
@@ -185,19 +224,20 @@ export class OpenCodeBackend implements Backend {
       // The server confirms the subscription first. Prompting earlier could miss events.
       await abortable(events.next(), signal)
 
-      const ask = async (text: string): Promise<string> => {
+      const ask: Conversation["ask"] = async (text, onActivity = () => {}) => {
         try {
-          return await send(text)
+          return await send(text, onActivity)
         } catch (error) {
           if (signal.aborted || error instanceof CommitMessageError) throw error
           throw new CommitMessageError("failed", `Lost the connection to OpenCode: ${describe(error)}`, true)
         }
       }
-      const send = async (text: string): Promise<string> => {
+      const send = async (text: string, onActivity: (activity: Activity | undefined) => void): Promise<Reply> => {
         const started = performance.now()
         running = true
         await abortable(client.session.prompt({ sessionID, text }, { signal }), signal)
-        let reply = ""
+        let reply = "", steps = 0, toolCalls = 0
+        const tools = new Map<string, string>()
         while (true) {
           const { value: event, done } = await abortable(events.next(), signal)
           if (done) throw new CommitMessageError("failed", "OpenCode closed the event stream", true)
@@ -207,19 +247,40 @@ export class OpenCodeBackend implements Backend {
               // The stream dropped and came back, so the reply may have been missed.
               throw new CommitMessageError("failed", "The connection to OpenCode was interrupted", true)
             case "session.step.started":
+              // Only the text of the last step is the answer. Earlier steps end in tool calls.
               reply = ""
+              if (steps++ > 0) onActivity(undefined)
               this.log(`Model: ${formatModel(event.data.model)}`)
               break
             case "session.text.ended":
               reply += event.data.text
+              break
+            case "session.tool.input.started":
+              tools.set(event.data.id, event.data.name)
+              break
+            case "session.tool.called": {
+              const tool = tools.get(event.data.id) ?? "unknown"
+              toolCalls++
+              this.log(`Tool: ${tool}`)
+              onActivity({ tool, input: event.data.input })
+              break
+            }
+            case "session.tool.failed":
+              // The agent sees this too and carries on. The message is left out, as it may quote code.
+              this.log(`Tool ${tools.get(event.data.id) ?? "unknown"} failed: ${event.data.error.type}`)
+              break
+            case "permission.asked":
+              // The rules leave nothing to ask, but a plugin could. Nobody would answer, so do not wait.
+              this.log(`Refused permission: ${event.data.action}`)
+              await client.permission.reply({ sessionID, requestID: event.data.id, decision: "reject" }, { signal })
               break
             case "session.retry.scheduled":
               this.log(`OpenCode is retrying: ${event.data.error.type} ${event.data.error.message}`)
               break
             case "session.execution.succeeded":
               running = false
-              this.log(`Reply after ${Math.round(performance.now() - started)} ms`)
-              return reply
+              this.log(`Reply after ${Math.round(performance.now() - started)} ms, ${steps} steps, ${toolCalls} tool calls`)
+              return { text: reply, toolCalls }
             case "session.execution.failed":
               running = false
               throw fromModelError(event.data.error)

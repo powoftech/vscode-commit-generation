@@ -5,7 +5,7 @@ import { join } from "node:path"
 import * as vscode from "vscode"
 import type { Action } from "../../src/errors"
 import type { Hooks } from "../../src/extension"
-import type { Backend, Model, ModelRef } from "../../src/opencode"
+import type { Activity, Backend, Model, ModelRef, Reply, Workspace } from "../../src/opencode"
 
 const report = (line: string) => appendFileSync(process.env.OCCM_REPORT!, `${line}\n`)
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -25,16 +25,21 @@ export async function run(): Promise<void> {
   const [one, two] = ["one", "two"].map(name => api.repositories.find((repo: any) => repo.rootUri.path.endsWith(`/${name}`)))
   const settings = () => vscode.workspace.getConfiguration("oneClickCommitMessage")
 
-  let opened: ModelRef[] = []
+  let opened: ModelRef[] = [], workspaces: Workspace[] = [], kept: string[] = [], activities: (Activity | undefined)[] = []
   let replies: (string | "hang")[] = [], asked: string[] = [], closed = 0, problems: { text: string; actions: Action[] }[] = []
   let answer: (actions: Action[]) => Action | undefined = () => undefined
   let models: Model[] = [AUTO]
   const backend: Backend = {
-    async open(model) {
-      opened.push(model)
+    async open(model, workspace) {
+      opened.push(model); workspaces.push(workspace)
       return {
-        async ask(text) { asked.push(text); const reply = replies.shift(); return reply === undefined || reply === "hang" ? new Promise<string>(() => {}) : reply },
-        async close() { closed++ },
+        async ask(text, onActivity) {
+          asked.push(text)
+          const reply = replies.shift() // Before any wait, so a cancelled run cannot take the next test's reply.
+          for (const activity of activities) { onActivity?.(activity); await sleep(50) }
+          return reply === undefined || reply === "hang" ? new Promise<Reply>(() => {}) : { text: reply, toolCalls: 1 }
+        },
+        async close(keepAs) { closed++; if (keepAs !== undefined) kept.push(keepAs) },
       }
     },
     async watchModels(onModels) { onModels([{ ...AUTO, id: "phantom", name: "Phantom" }], false); await sleep(150); onModels(models, true) },
@@ -151,6 +156,43 @@ export async function run(): Promise<void> {
       assert.deepEqual(steps, ["Reading staged changes...", "Connecting to OpenCode...", "Writing with github-copilot/auto..."])
       assert.deepEqual(ready, ["feat: toast"], "shown once, after the box is filled")
     }],
+    ["the agent works in the clicked repository and the toast shows what it does", async () => {
+      activities = [{ tool: "read", input: { path: join(one.rootUri.fsPath, "a.txt") } }, { tool: "grep", input: { pattern: "total" } }, undefined]
+      replies = ["feat: look first"]
+      await click(one)
+      assert.deepEqual(workspaces.map(workspace => workspace.directory), [one.rootUri.fsPath])
+      assert.deepEqual(steps.slice(2), ["Writing with github-copilot/auto...", "Reading a.txt...", 'Searching for "total"...', "Writing with github-copilot/auto..."])
+    }],
+    ["cancelling while the agent reads leaves the box alone", async () => {
+      one.inputBox.value = "mine"; replies = ["hang"]
+      activities = [{ tool: "read", input: { path: "a.txt" } }]
+      const done = click(one)
+      await until("the agent to read", () => steps.at(-1) === "Reading a.txt...")
+      cancelToast()
+      await done
+      assert.equal(one.inputBox.value, "mine")
+      assert.deepEqual([ready, problems, kept], [[], [], []])
+      await until("cleanup", () => closed === 1)
+    }],
+    ["the session is kept only when the setting says so", async () => {
+      replies = ["feat: gone"]
+      await click(one)
+      await until("cleanup", () => closed === 1)
+      assert.deepEqual(kept, [])
+      await settings().update("keepSession", true, vscode.ConfigurationTarget.Global)
+      replies = ["feat: stay"]
+      await click(one)
+      await until("cleanup", () => closed === 2)
+      await settings().update("keepSession", undefined, vscode.ConfigurationTarget.Global)
+      assert.deepEqual(kept, ["feat: stay"])
+    }],
+    ["the agent is told which staged files have unstaged edits", async () => {
+      writeFileSync(join(one.rootUri.fsPath, "a.txt"), "UNSTAGED-TEXT\n")
+      await until("Git to notice", async () => { await one.status(); return one.state.workingTreeChanges.length === 1 }) // It refreshes by itself only in a focused window.
+      replies = ["fix: x"]
+      await click(one)
+      assert.match(/<files>[^]*<\/files>/.exec(asked[0]!)![0], /a\.txt \(\+\d+ -\d+, also has unstaged edits\)/)
+    }],
     ["Undo puts the replaced text back, even after an edit", async () => {
       one.inputBox.value = "my draft\n\nwith a body"; replies = ["feat: first"]
       await click(one)
@@ -211,7 +253,7 @@ export async function run(): Promise<void> {
   ]
   let failed = 0
   for (const [name, body] of tests) {
-    replies = []; asked = []; opened = []; undo = undefined; steps = []; ready = []; problems = []; closed = 0; confirm = false; answer = () => undefined
+    replies = []; asked = []; opened = []; workspaces = []; kept = []; activities = []; undo = undefined; steps = []; ready = []; problems = []; closed = 0; confirm = false; answer = () => undefined
     try {
       await Promise.race([body(), sleep(12_000).then(() => { throw new Error("test timed out") })])
       report(`pass  ${name}`)

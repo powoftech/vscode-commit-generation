@@ -1,8 +1,8 @@
 {
   "name": "one-click-commit-message",
   "displayName": "One-Click Commit Message",
-  "description": "Turn your staged changes into a Conventional Commits message with one click, using OpenCode.",
-  "version": "0.1.0",
+  "description": "One click has an OpenCode agent read your code and turn your staged changes into a Conventional Commits message.",
+  "version": "0.2.0",
   "publisher": "powoftech",
   "license": "MIT",
   "private": true,
@@ -96,7 +96,12 @@
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "Extra files whose contents are not sent, as globs relative to the repository, for example `**/*.snap`. Their names and line counts are still sent."
+          "markdownDescription": "Extra files to leave out of the diff and that the agent may not open, as globs relative to the repository, for example `**/*.snap`. Their names and line counts are still sent, and the agent's text searches can still show matching lines from them."
+        },
+        "oneClickCommitMessage.keepSession": {
+          "type": "boolean",
+          "default": false,
+          "description": "Keep the OpenCode session that wrote each message, so you can open it in OpenCode. It includes the staged diff. When off, the session is deleted."
         }
       }
     }

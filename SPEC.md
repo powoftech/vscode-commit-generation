@@ -1,8 +1,9 @@
-# One-click commit messages: v1 spec
+# One-click commit messages: spec
 
 **One-Click Commit Message** (`one-click-commit-message`, MIT): a personal VS Code
-extension, source in a public repo, distributed as `.vsix` files on GitHub Releases. One click turns
-the staged changes into a Conventional Commits 1.0.0 message in the commit box.
+extension, source in a public repo, distributed as `.vsix` files on GitHub Releases. One click has an
+OpenCode agent look at the code and turn the staged changes into a Conventional Commits 1.0.0
+message in the commit box.
 
 ## Stack
 
@@ -20,14 +21,17 @@ the staged changes into a Conventional Commits 1.0.0 message in the commit box.
 
 1. Click ✨ in the Source Control title bar, or use the shortcut.
 2. Pick the repo: the clicked one, else the only one, else ask.
-3. Read the staged diff only. Unstaged edits are never included.
+3. Read the staged diff. The diff never includes unstaged edits. Files that have some
+   are marked in the file list, because the agent sees files as they are on disk.
 4. Connect with `Service.ensure()`, which reuses or starts OpenCode's shared
    background service. Never pass a `version`, so the extension never replaces a
    service the user is running. Never stop the service.
-5. Create a temporary session: all tools denied, fixed title (so OpenCode does not
-   generate one), located in an empty folder owned by the extension. Send the
-   prompt and collect the reply. Always delete the session afterwards, including
-   after an error or cancel.
+5. Create a session in the repository with OpenCode's `build` agent and a fixed title
+   (so OpenCode does not generate one). Send the prompt, which includes the diff, and
+   use the text of the last step. The agent decides how many steps it takes. It must
+   look at the code first: if it used no tool, ask once more in the same session.
+   Delete the session afterwards, including after an error or cancel. With
+   `keepSession`, the session that wrote the message is kept under its first line.
 6. Validate the reply. If invalid, retry once in the same session with the
    specific errors.
    If the connection drops, or the provider rejects a model that OpenCode lists
@@ -42,6 +46,22 @@ half-written message never reaches it. Stop interrupts the session.
 If VS Code closes mid-run, the session can be left behind. The extension remembers
 the IDs of the sessions it created and deletes leftovers on its next use. It never
 deletes any other session.
+
+## What the agent may do
+
+Rules are set on the session, where they come after the agent's own, and the last match wins:
+
+1. Deny everything. This covers editing, commands, the web, subagents, questions, MCP
+   and plugin tools, and folders outside the repository.
+2. Allow `read`, `glob` and `grep`.
+3. Deny `read` for private files and for `exclude`.
+
+Nothing is left at "ask", so a run never waits for permission. If a plugin asks anyway,
+the extension refuses.
+
+OpenCode checks `grep` against the text searched for, not the files searched, so rule 3
+cannot cover it. Allowing `grep` anyway was a deliberate choice, for messages that know
+who uses the changed code.
 
 ## Message rules
 
@@ -67,7 +87,7 @@ A validator enforces the format. It cannot prove the model picked the right type
 - Button becomes Stop while running.
 - The status bar shows the model and effort in windows with a Git repository. A
   click opens the picker. It reads only the setting and never starts OpenCode.
-- A toast shows the current step until the run ends. It has Cancel but no close
+- A toast shows the current step, and each file read or search made, until the run ends. It has Cancel but no close
   button. VS Code still lets the user hide it with `Esc`; the run continues, and
   the progress bar in the Source Control view stays.
 - A second toast says when the message is ready. If it replaced other text, Undo
@@ -88,7 +108,8 @@ A validator enforces the format. It cannot prove the model picked the right type
 - `model`: `provider/model`, or `provider/model#effort` as OpenCode writes it; empty means ask on first use. Set through a picker.
 - `instructions`: extra guidance; cannot override the message rules.
 - `language`: language of the description and body; default English.
-- `exclude`: extra globs whose contents are not sent.
+- `exclude`: extra globs to leave out of the diff and that the agent may not open.
+- `keepSession`: keep the session that wrote the message; default off.
 
 ## Performance
 
@@ -97,15 +118,42 @@ A validator enforces the format. It cannot prove the model picked the right type
 - Read the diff and connect to OpenCode in parallel.
 - Cap the diff at 60,000 characters, smallest files first. Send the file list with
   line counts, up to 20,000 characters; omit contents of lockfiles, generated files
-  and binaries. Time out after 60 seconds.
+  and binaries. Sending the diff up front saves the agent a step.
+- Do not limit the agent's steps. Time out after 5 minutes, which only ends stuck runs.
+- Ask for independent tool calls at once, so that one round is usually enough.
 - Targets, to be measured: under 10 ms activation, under 100 ms from click to
   request with a running service and a normal diff. Model time comes on top.
 
 ## Privacy
 
-- The diff goes to the model provider configured in OpenCode.
-- Contents of `.env*`, keys and certificates are never sent.
-- No telemetry. Logs never contain diffs, messages or service credentials.
+- The diff and everything the agent reads or finds go to the model provider configured in OpenCode.
+- Contents of `.env*`, keys and certificates are never in the diff, and the agent may not
+  open them. Its searches can still show matching lines. The secret check covers the diff only.
+- No telemetry. Logs name the tools used, but never contain diffs, paths, search texts,
+  messages or service credentials.
+
+## Agent results (2026-12-29, OpenCode 2.6.7, Windows, Copilot Auto)
+
+Two runs of `bun run test:live`, 6 made-up changes each, three at a time, in a new small repository.
+
+| Check | Result |
+|---|---|
+| Valid format and right type | 12 of 12 |
+| Looked at the code without being asked twice | 12 of 12, 1 to 4 tool calls |
+| Model requests per message | 2 or 3 |
+| Time, no routing timeout | Middle 6.3 s, 5.1 to 11.8 s (8 messages) |
+| Time, after a routing timeout and second try | 14.4 to 21.1 s (4 messages) |
+| `read` of `.env` and of an excluded file | Refused, also with an absolute path |
+| `grep` over the whole repository | Shows lines from excluded files, and from `.env` unless `.gitignore` lists it |
+| `grep` pointed at `.env` | Shows its lines even if `.gitignore` lists it |
+| Tools offered to the model | `read`, `glob` and `grep` only |
+| Repository after the runs | Unchanged |
+| Click to request | Median 99 to 100 ms with a stand-in for OpenCode |
+
+All four routing timeouts came with the first three messages, sent together, in a new repository.
+Large repositories were not measured.
+
+The sections below describe version 0.1, which used sessions without tools.
 
 ## Test results (2026-12-24, OpenCode 2.6.7, Windows, Scoop install)
 
@@ -177,7 +225,7 @@ a unit test, but the timeout cannot be triggered on purpose.
 Activation takes about 5 ms, measured with a stand-in for the VS Code API (4 ms
 before the status bar item).
 
-## Not in v1
+## Not included
 
 Multiple suggestions, matching past commit style, ticket IDs, splitting commits,
 chat or custom panels.

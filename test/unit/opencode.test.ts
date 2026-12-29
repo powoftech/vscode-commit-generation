@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { ACTION_LABELS, describeProblem, fromModelError, type Problem } from "../../src/errors"
-import { cliCommand, describeModel, findProblem, formatModel, isFreeTier, parseModel } from "../../src/opencode"
+import { canonicalDirectory, cliCommand, describeActivity, describeModel, findProblem, formatModel, isFreeTier, parseModel } from "../../src/opencode"
 
 test("model names", () => {
   expect(parseModel("github-copilot/auto")).toEqual({ providerID: "github-copilot", id: "auto" })
@@ -55,6 +55,25 @@ test("Copilot's Auto routing timing out is temporary, a missing effort is not", 
   expect(fromModelError({ message: "The requested model is not supported.", status: 400 }).transient).toBe(true)
   expect(fromModelError({ message: "Variant unavailable for github-copilot/auto: max" }).transient).toBe(false)
   expect(fromModelError({ message: "Copilot Auto tier 'balance' is not enabled for this account" }).transient).toBe(false)
+})
+
+test("says what the agent is doing in a short line", () => {
+  const root = process.platform === "win32" ? "e:\\repo" : "/repo"
+  const say = (tool: string, input: Record<string, unknown>) => describeActivity({ tool, input }, root)
+  expect(say("read", { path: "src/cart.ts" })).toBe("Reading src/cart.ts...")
+  expect(say("read", { path: join(root, "src", "cart.ts") })).toBe("Reading src/cart.ts...")
+  expect(say("read", { path: root })).toBe("Reading the project folder...")
+  expect(say("read", { path: `${"deep/".repeat(30)}cart.ts` })).toMatch(/^Reading ….{59}\.\.\.$/)
+  expect(say("read", { path: `${"deep/".repeat(30)}cart.ts` })).toEndWith("/cart.ts...")
+  expect(say("grep", { pattern: "apply\n  Coupon" })).toBe('Searching for "apply Coupon"...')
+  expect(say("grep", { pattern: "x".repeat(500) }).length).toBeLessThan(85)
+  expect(say("glob", { pattern: "**/*.test.ts" })).toBe("Looking for **/*.test.ts...")
+  for (const input of [{}, { pattern: 3 }]) expect(say("grep", input)).toBe("Looking at the code...")
+})
+
+test("Windows drives are written the way terminals write them", () => {
+  expect(canonicalDirectory("e:\\repo")).toBe("E:\\repo")
+  for (const path of ["E:\\repo", "/home/a", "\\\\server\\share"]) expect(canonicalDirectory(path)).toBe(path)
 })
 
 test("every action has a label", () => {

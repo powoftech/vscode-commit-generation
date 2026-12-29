@@ -2,30 +2,34 @@ import { describe, expect, test } from "bun:test"
 import type { FileChange } from "../../src/diff"
 import { CommitMessageError } from "../../src/errors"
 import { generate, type Request, type Step } from "../../src/generate"
-import type { Backend } from "../../src/opencode"
+import type { Activity, Backend, Reply, Workspace } from "../../src/opencode"
 
 const file = (patch = "+x"): FileChange => ({ path: "a.ts", added: 1, deleted: 0, binary: false, patch })
 
-function setup(replies: (string | Error | "hang")[], request: Partial<Request> = {}) {
+/** Plain text stands for a reply written after using a tool. */
+function setup(replies: (string | Reply | Error | "hang")[], request: Partial<Request> = {}) {
   const asked: string[] = []
   const steps: Step[] = []
-  const state = { asked, steps, closed: 0 }
+  const state = { asked, steps, closed: 0, kept: [] as string[], workspaces: [] as Workspace[], activities: [] as (Activity | undefined)[] }
   const backend: Backend = {
-    async open() {
+    async open(_model, workspace) {
+      state.workspaces.push(workspace)
       return {
-        async ask(text) {
+        async ask(text, onActivity) {
           asked.push(text)
           const reply = replies.shift()
           if (reply instanceof Error) throw reply
-          return reply === "hang" || reply === undefined ? new Promise<string>(() => {}) : reply
+          if (reply === "hang" || reply === undefined) return new Promise<Reply>(() => {})
+          for (const activity of state.activities) onActivity?.(activity)
+          return typeof reply === "string" ? { text: reply, toolCalls: 1 } : reply
         },
-        async close() { state.closed++ },
+        async close(keepAs) { state.closed++; if (keepAs !== undefined) state.kept.push(keepAs) },
       }
     },
     async watchModels() {},
   }
   const run = (signal = new AbortController().signal) => generate(backend, {
-    model: { providerID: "p", id: "m" }, instructions: "", language: "English", exclude: [], log() {}, onStep: step => steps.push(step),
+    model: { providerID: "p", id: "m" }, directory: "/repo", keepSession: false, instructions: "", language: "English", exclude: [], log() {}, onStep: step => steps.push(step),
     readChanges: async () => [file()], confirmSecrets: async () => false, ...request,
   }, signal)
   return { state, run }
@@ -100,6 +104,45 @@ describe("generate", () => {
     expect(await steps([new CommitMessageError("failed", "lost", true), "feat: x"])).toBe("reading connecting writing retrying retrying")
     expect(await steps(["feat: x"], { readChanges: secret, confirmSecrets: async () => true })).toBe("reading confirming connecting writing")
     expect(await steps([], { readChanges: secret })).toBe("reading confirming")
+  })
+  test("works in the repository, with excluded files closed to the agent", async () => {
+    const { state, run } = setup(["feat: x"], { exclude: ["*.snap"] })
+    await run()
+    expect(state.workspaces[0]!.directory).toBe("/repo")
+    expect(state.workspaces[0]!.permissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" })
+    expect(state.workspaces[0]!.permissions).toContainEqual({ action: "read", resource: "*.snap", effect: "deny" })
+  })
+  test("asks once more when the agent did not look at the code", async () => {
+    const lazy = (text: string): Reply => ({ text, toolCalls: 0 })
+    const once = setup([lazy("feat: guess"), "feat: add x"])
+    expect(await once.run()).toBe("feat: add x")
+    expect(once.state.asked[1]).toContain("not looked at the code")
+    const twice = setup([lazy("feat: guess"), lazy("feat: still a guess")])
+    expect(await twice.run()).toBe("feat: still a guess")
+    expect(twice.state.asked).toHaveLength(2)
+    const nothingShown = setup([lazy("chore: update logo")], { readChanges: async () => [{ ...file(), binary: true }] })
+    expect(await nothingShown.run()).toBe("chore: update logo")
+    expect(nothingShown.state.asked).toHaveLength(1)
+  })
+  test("reports what the agent is doing", async () => {
+    const seen: unknown[] = []
+    const { state, run } = setup(["feat: x"], { onStep: (step, activity) => seen.push(activity ? [step, activity.tool] : step) })
+    state.activities = [{ tool: "read", input: { path: "a.ts" } }, undefined]
+    await run()
+    expect(seen).toEqual(["reading", "connecting", "writing", ["exploring", "read"], "writing"])
+  })
+  test("keeps only the session that wrote the message, and only when asked to", async () => {
+    const lost = () => new CommitMessageError("failed", "lost", true)
+    const kept = async (replies: (string | Error)[], keepSession = true) => {
+      const { state, run } = setup(replies, { keepSession })
+      await run().catch(() => {})
+      await settle()
+      return [state.closed, state.kept]
+    }
+    expect(await kept(["feat: x\n\nWhy."], false)).toEqual([1, []])
+    expect(await kept(["feat: x\n\nWhy."])).toEqual([1, ["feat: x"]])
+    expect(await kept([lost(), "feat: x"])).toEqual([2, ["feat: x"]])
+    expect(await kept(["nope", "nope"])).toEqual([1, []])
   })
   test("passes model errors through", async () => {
     expect(await problem(setup([new CommitMessageError("free-limit")]).run())).toBe("free-limit")

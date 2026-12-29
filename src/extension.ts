@@ -4,7 +4,7 @@ import { ACTION_LABELS, type Action, CommitMessageError, describeProblem } from 
 import { generate, type Step } from "./generate"
 import { pickRepository, readStagedChanges, type Repository, stageAll } from "./git"
 import { pickModel, readModel, saveModel } from "./models"
-import { type Backend, describeModel, OpenCodeBackend } from "./opencode"
+import { type Backend, describeActivity, describeModel, OpenCodeBackend } from "./opencode"
 import { createStatus } from "./status"
 
 const LINKS = {
@@ -52,14 +52,17 @@ export function activate(context: vscode.ExtensionContext): { hooks: Hooks } | u
       const model = saved ?? await chooseModel()
       if (!model || controller.signal.aborted) return
       const settings = vscode.workspace.getConfiguration("oneClickCommitMessage", repository.rootUri)
+      const directory = repository.rootUri.fsPath
       const message = await hooks.showProgress(() => controller.abort(), report => generate(hooks.backend, {
         model,
+        directory,
         instructions: settings.get("instructions", ""),
         language: settings.get("language", "English"),
         exclude: settings.get<string[]>("exclude", []),
+        keepSession: settings.get("keepSession", false),
         readChanges: signal => readStagedChanges(repository, signal),
         confirmSecrets: secrets => hooks.confirmSecrets(secrets),
-        onStep: step => report(describeStep(step, describeModel(model))),
+        onStep: (step, activity) => report(activity ? describeActivity(activity, directory) : describeStep(step, describeModel(model))),
         log,
       }, controller.signal))
       if (message === undefined || controller.signal.aborted) return
@@ -145,6 +148,7 @@ function describeStep(step: Step, model: string): string {
     case "confirming": return "Waiting for your answer..."
     case "connecting": return "Connecting to OpenCode..."
     case "writing": return `Writing with ${model}...`
+    case "exploring": return "Looking at the code..."
     case "retrying": return "Trying again..."
   }
 }

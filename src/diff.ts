@@ -5,6 +5,8 @@ export interface FileChange {
   deleted: number
   binary: boolean
   patch: string
+  /** The file on disk has further edits that are not staged. */
+  unstaged?: boolean
 }
 
 export interface Prepared {
@@ -69,7 +71,11 @@ export function parseDiff(output: string, truncated = false): FileChange[] {
   return files
 }
 
-const PRIVATE = /(?:^|\/)(?:\.env[^/]*|\.netrc|_netrc|\.pgpass|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]+\.(?:pem|key|p12|pfx|p8|crt|cer|der|jks|keystore|ppk|asc|gpg))$/i
+/** Files whose contents are left out of the diff, and which the agent may not read. */
+const PRIVATE_GLOBS = [
+  ".env*", ".netrc", "_netrc", ".pgpass", ".git-credentials", "id_{rsa,dsa,ecdsa,ed25519}*",
+  "*.{pem,key,p12,pfx,p8,crt,cer,der,jks,keystore,ppk,asc,gpg}",
+]
 const GENERATED = /(?:^|\/)(?:node_modules\/.*|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum|packages\.lock\.json|gradle\.lockfile|Package\.resolved|[^/]+\.(?:lock|map|min\.js|min\.css|pb\.go|g\.dart|designer\.cs|generated\.[^/.]+)|[^/]+_pb2\.py)$/i
 
 const SECRETS: [kind: string, pattern: RegExp][] = [
@@ -85,9 +91,12 @@ const SECRETS: [kind: string, pattern: RegExp][] = [
   ["password or token", /(?:password|passwd|secret|token|api[-_]?key|access[-_]?key)["']?\s*[:=]\s*["'`](?=[^"'`]*\d)(?=[^"'`]*[A-Za-z])[^\s"'`${}<>]{16,}["'`]/i],
 ]
 
+const normalize = (glob: string) => glob.trim().replaceAll("\\", "/").replace(/^\.?\//, "")
+const isAnchored = (pattern: string) => /\/(?!$)/.test(pattern)
+
 /** Repository-relative globs. Without a slash, a pattern matches at any depth, as in .gitignore. */
 export function globToRegExp(glob: string): RegExp {
-  const pattern = glob.trim().replaceAll("\\", "/").replace(/^\.?\//, "")
+  const pattern = normalize(glob)
   let depth = 0
   const source = pattern.replace(/\*\*\/|\*\*|\*|\?|\{|\}|,|[.+^$()|[\]\\]/g, token => {
     switch (token) {
@@ -101,8 +110,41 @@ export function globToRegExp(glob: string): RegExp {
       default: return `\\${token}`
     }
   })
-  const anchor = /\/(?!$)/.test(pattern) ? "^" : "^(?:.*/)?"
+  const anchor = isAnchored(pattern) ? "^" : "^(?:.*/)?"
   return new RegExp(`${anchor}${source}${")".repeat(depth)}${pattern.endsWith("/") ? ".*" : ""}$`)
+}
+
+const PRIVATE = PRIVATE_GLOBS.map(glob => new RegExp(globToRegExp(glob).source, "i"))
+
+export interface PermissionRule { action: string; resource: string; effect: "allow" | "deny" }
+
+/**
+ * What the agent may do. OpenCode lets the last matching rule win. It checks `grep` against the text
+ * searched for, not the files searched, so a search can still show contents that `read` is denied.
+ */
+export function agentPermissions(exclude: string[] = []): PermissionRule[] {
+  const unreadable = [...PRIVATE_GLOBS, ...exclude.filter(glob => glob.trim())].flatMap(toWildcards)
+  return [
+    { action: "*", resource: "*", effect: "deny" },
+    ...["read", "glob", "grep"].map((action): PermissionRule => ({ action, resource: "*", effect: "allow" })),
+    ...unreadable.map((resource): PermissionRule => ({ action: "read", resource, effect: "deny" })),
+  ]
+}
+
+/** The same files as `globToRegExp`, for OpenCode, whose `*` also matches slashes. May match more, never less. */
+export function toWildcards(glob: string): string[] {
+  let pattern = normalize(glob)
+  if (!isAnchored(pattern)) pattern = `**/${pattern}`
+  if (pattern.endsWith("/")) pattern += "*"
+  let depth = 0
+  for (const char of pattern) depth = char === "{" ? depth + 1 : char === "}" ? Math.max(0, depth - 1) : depth
+  pattern = (pattern + "}".repeat(depth)).replaceAll("**/", "{,*/}").replace(/\*{2,}/g, "*")
+  const expand = (text: string): string[] => {
+    const group = /\{([^{}]*)\}/.exec(text)
+    if (!group) return [text]
+    return group[1]!.split(",").flatMap(option => expand(text.slice(0, group.index) + option + text.slice(group.index + group[0].length)))
+  }
+  return [...new Set(expand(pattern))]
 }
 
 export function prepareDiff(changes: FileChange[], exclude: string[] = [], limit = DIFF_LIMIT): Prepared {
@@ -110,7 +152,7 @@ export function prepareDiff(changes: FileChange[], exclude: string[] = [], limit
   const matches = (file: FileChange, test: (path: string) => boolean) =>
     test(file.path) || (file.oldPath !== undefined && test(file.oldPath))
   const omitted = (file: FileChange): string | undefined => {
-    if (matches(file, path => PRIVATE.test(path))) return "private, contents not shown"
+    if (matches(file, path => PRIVATE.some(pattern => pattern.test(path)))) return "private, contents not shown"
     if (file.binary) return "binary"
     if (matches(file, path => GENERATED.test(path))) return "generated, contents not shown"
     if (matches(file, path => globs.some(glob => glob.test(path)))) return "contents not shown"
@@ -125,7 +167,7 @@ export function prepareDiff(changes: FileChange[], exclude: string[] = [], limit
     const reason = omitted(file)
     if (!reason) shown.push(file)
     const name = file.oldPath === undefined ? file.path : `${file.oldPath} -> ${file.path}`
-    const line = `${name} (+${file.added} -${file.deleted}${reason ? `, ${reason}` : ""})`
+    const line = `${name} (+${file.added} -${file.deleted}${reason ? `, ${reason}` : ""}${file.unstaged ? ", also has unstaged edits" : ""})`
     if (listLength + line.length <= LIST_LIMIT) list.push(line)
     listLength += line.length + 1
   }

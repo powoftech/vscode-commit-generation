@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { DIFF_ARGS, type FileChange, globToRegExp, parseDiff, prepareDiff } from "../../src/diff"
+import { agentPermissions, DIFF_ARGS, type FileChange, globToRegExp, parseDiff, prepareDiff, toWildcards } from "../../src/diff"
 
 const change = (path: string, patch = "+x", more: Partial<FileChange> = {}): FileChange =>
   ({ path, added: 1, deleted: 0, binary: false, patch, ...more })
@@ -95,6 +95,38 @@ describe("globs", () => {
     ["docs/", "docs/a/b.md", true], ["*.{a,b}", "x.b", true], ["*.{a,b}", "x.c", false], ["a+b.txt", "a+b.txt", true],
     ["a.ts", "abts", false], ["fixtures/**", "fixtures/a/b", true], ["*.{a", "x.a", true], ["a]b", "a]b", true],
   ] as const)("%s vs %s", (glob, path, expected) => expect(globToRegExp(glob).test(path)).toBe(expected))
+})
+
+/** How OpenCode 2.6.7 matches: `*` also covers slashes, case is ignored, and the last matching rule wins. */
+const matches = (wildcard: string, text: string) =>
+  new RegExp(`^${wildcard.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")}$`, "is").test(text)
+const effect = (action: string, resource: string, exclude?: string[]) =>
+  agentPermissions(exclude).findLast(rule => matches(rule.action, action) && matches(rule.resource, resource))?.effect
+
+describe("the agent", () => {
+  test.each(["read", "glob", "grep"])("may use %s", action => expect(effect(action, "src/a.ts")).toBe("allow"))
+  test.each(["edit", "shell", "webfetch", "subagent", "question", "skill", "execute", "external_directory", "github_create_issue"])("may not use %s", action =>
+    expect(effect(action, "anything")).toBe("deny"))
+  test.each([".env", "app/.env.local", "certs/server.key", "a.PEM", "id_ed25519", "x/id_rsa.pub", "x/cert.crt", ".netrc"])("may not read %s", path =>
+    expect(effect("read", path)).toBe("deny"))
+  test("may not read excluded files, but may read the rest", () => {
+    const exclude = ["*.snap", "fixtures/", "src/**/*.{gen,tmp}.ts", " "]
+    for (const path of ["a.snap", "t/a.snap", "fixtures/a/b.json", "x/fixtures/a.json", "src/a.gen.ts", "src/b/c.tmp.ts"]) expect(effect("read", path, exclude)).toBe("deny")
+    for (const path of ["src/a.ts", "snap.ts", "src/environment.ts", "keyboard.ts", "docs/keys.md"]) expect(effect("read", path, exclude)).toBe("allow")
+  })
+})
+
+test.each(["*.snap", "src/*.ts", "src/**/*.ts", "**/x.txt", "docs/", "*.{a,b}", "a+b.txt", "fixtures/**", "*.{a", "a]b", "{x,y/z}.ts", "./src\\a.ts"])(
+  "wildcards for %s cover everything the glob does", glob => {
+    const paths = ["a.snap", "a/b.snap", "src/a.ts", "src/a/b.ts", "x.txt", "q/x.txt", "docs/a/b.md", "p/docs/a", "x.a", "d/x.b", "a+b.txt", "fixtures/a/b", "a]b", "x.ts", "y/z.ts"]
+    const covered = paths.filter(path => globToRegExp(glob).test(path))
+    expect(covered.length).toBeGreaterThan(0)
+    for (const path of covered) expect(toWildcards(glob).some(wildcard => matches(wildcard, path))).toBe(true)
+  })
+
+test("the file list says which files have further unstaged edits", () => {
+  const { files } = prepareDiff([change("a.ts", "+x", { unstaged: true }), change(".env", "+x", { unstaged: true }), change("b.ts")])
+  expect(files.split("\n")).toEqual(["a.ts (+1 -0, also has unstaged edits)", ".env (+1 -0, private, contents not shown, also has unstaged edits)", "b.ts (+1 -0)"])
 })
 
 describe("secret check", () => {

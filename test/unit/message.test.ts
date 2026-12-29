@@ -45,5 +45,7 @@ test("prompts carry the inputs", () => {
   const prompt = buildPrompt({ files: "a.ts (+1 -0)", diff: "+x", instructions: " Mention tickets ", language: "French" })
   for (const part of ["a.ts (+1 -0)", "+x", "Mention tickets", "in French"]) expect(prompt).toContain(part)
   expect(buildPrompt({ files: "", diff: "", instructions: " ", language: "" })).not.toContain("Extra guidance")
+  expect(prompt).toContain("Always look before you write")
+  expect(prompt).toContain("Only the diff shows what is being committed")
   expect(buildRetryPrompt(["Too long."])).toContain("- Too long.")
 })

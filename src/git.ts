@@ -16,7 +16,7 @@ interface GitApi {
 export interface Repository {
   readonly rootUri: vscode.Uri
   readonly inputBox: { value: string }
-  readonly state: { readonly mergeChanges: unknown[] }
+  readonly state: { readonly mergeChanges: unknown[]; readonly workingTreeChanges: { readonly uri: vscode.Uri }[] }
   add(paths: string[]): Promise<void>
 }
 
@@ -73,7 +73,9 @@ export async function readStagedChanges(repository: Repository, signal: AbortSig
   const { git } = await gitApi()
   const { output, truncated } = await run(git.path, DIFF_ARGS, repository.rootUri.fsPath, signal)
   try {
-    return parseDiff(output, truncated)
+    const unstaged = new Set(repository.state.workingTreeChanges.map(change => change.uri.fsPath))
+    return parseDiff(output, truncated).map(file =>
+      unstaged.has(vscode.Uri.joinPath(repository.rootUri, file.path).fsPath) ? { ...file, unstaged: true } : file)
   } catch (error) {
     throw new CommitMessageError("failed", String(error))
   }
